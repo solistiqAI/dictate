@@ -764,9 +764,9 @@ fn saved_meetings(command: SouffleurCommand) -> Result<()> {
             println!(
                 "{}",
                 if start {
-                    text::pick("Souffleur läuft", "Souffleur running")
+                    text::named(text::pick("Souffleur läuft", "Souffleur running"))
                 } else {
-                    text::pick("Souffleur beendet", "Souffleur stopped")
+                    text::named(text::pick("Souffleur beendet", "Souffleur stopped"))
                 }
             );
         }

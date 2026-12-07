@@ -54,7 +54,10 @@ function receive(event: Event) {
 		app.page = event.page;
 		app.open = event.entry;
 	}
-	if (isMeetingEvent(event)) app.meeting = applyMeeting(app.meeting, event);
+	if (isMeetingEvent(event)) {
+		app.meeting = applyMeeting(app.meeting, event);
+		i18n.souffleur = app.meeting?.name ?? '';
+	}
 	if (event.type === 'note') {
 		app.note = event.text;
 		clearTimeout(noteTimer);

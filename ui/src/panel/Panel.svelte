@@ -203,7 +203,7 @@
 						<p>{t('panel.listening')}</p>
 						<p class="muted">{t('panel.ask_below')}</p>
 					{:else}
-						<p>{meeting?.name ? t('panel.idle.named', { name: meeting.name }) : t('panel.idle')}</p>
+						<p>{t('panel.idle')}</p>
 						<p class="muted">{t('panel.idle.hint')}</p>
 						{#if meeting?.resumable}
 							<button type="button" class="btn primary big" title={t('panel.resume.title')} onclick={resume}
@@ -241,11 +241,7 @@
 				class="question"
 				rows="1"
 				style:--full="{full}px"
-				placeholder={running
-					? meeting?.name
-						? t('panel.ask.named', { name: meeting.name })
-						: t('panel.ask.placeholder')
-					: t('panel.ask.off')}
+				placeholder={running ? t('panel.ask.placeholder') : t('panel.ask.off')}
 				aria-label={t('panel.ask')}
 				disabled={!running}
 				bind:value={question}

@@ -57,7 +57,7 @@ impl MainWindow {
     ) -> Result<Self> {
         let (width, height): (f64, f64) = (380.0, 760.0);
         let mut builder = WindowBuilder::new()
-            .with_title("Souffleur")
+            .with_title(crate::text::souffleur_name())
             .with_inner_size(LogicalSize::new(width, height))
             .with_min_inner_size(LogicalSize::new(320.0, 420.0))
             .with_always_on_top(true);

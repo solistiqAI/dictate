@@ -174,8 +174,8 @@ impl Items {
         self.read.set_text(text::read_selection());
         self.discuss.set_text(text::discuss());
         self.meeting.set_text(match meeting {
-            true => text::stop_souffleur(),
-            false => text::start_souffleur(),
+            true => text::named(text::stop_souffleur()),
+            false => text::named(text::start_souffleur()),
         });
         self.history.set_text(text::history_menu());
         self.dictionary.set_text(text::dictionary_menu());
@@ -439,7 +439,7 @@ pub fn run(settings: Settings) -> Result<()> {
                         }
                         meeting_dirty = true;
                         if let Some((_, items)) = &tray {
-                            items.meeting.set_text(text::start_souffleur());
+                            items.meeting.set_text(text::named(text::start_souffleur()));
                         }
                         None
                     }
@@ -947,7 +947,7 @@ pub fn run(settings: Settings) -> Result<()> {
                     Request::AskMeeting { text } => match &meeting {
                         Some(m) if !text.trim().is_empty() => m.ask(text.trim().to_string()),
                         Some(_) => {}
-                        None => note(text::souffleur_not_running()),
+                        None => note(&text::named(text::souffleur_not_running())),
                     },
                     Request::PrepareMeeting => {
                         show_panel = true;
@@ -1095,7 +1095,7 @@ pub fn run(settings: Settings) -> Result<()> {
                     meeting_dirty = true;
                     show_panel = true;
                     if let Some((_, items)) = &tray {
-                        items.meeting.set_text(text::stop_souffleur());
+                        items.meeting.set_text(text::named(text::stop_souffleur()));
                     }
                 }
                 None => begin_meeting = true,
@@ -1134,7 +1134,7 @@ pub fn run(settings: Settings) -> Result<()> {
             meeting_dirty = true;
             show_panel = true;
             if let Some((_, items)) = &tray {
-                items.meeting.set_text(text::stop_souffleur());
+                items.meeting.set_text(text::named(text::stop_souffleur()));
             }
         }
         // The bar: always there unless switched off; it shows a running dictation and Souffleur.
@@ -1518,7 +1518,7 @@ fn build_tray() -> Result<(TrayIcon, Items)> {
         correct: MenuItem::new(text::correct_last(), false, None),
         read: MenuItem::new(text::read_selection(), true, None),
         discuss: MenuItem::new(text::discuss(), true, None),
-        meeting: MenuItem::new(text::start_souffleur(), true, None),
+        meeting: MenuItem::new(text::named(text::start_souffleur()), true, None),
         history: MenuItem::new(text::history_menu(), true, None),
         dictionary: MenuItem::new(text::dictionary_menu(), true, None),
         settings: MenuItem::new(text::settings_menu(), true, None),

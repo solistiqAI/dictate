@@ -251,11 +251,9 @@ export const de = {
 	'panel.prepare': 'Vorbereiten',
 	'panel.prepare.title': 'Vor dem Termin: liest alles zum Gegenüber und schreibt ein Briefing',
 	'panel.idle.prepare': 'Oder bereite den Termin vorher vor.',
-	'panel.idle.named': 'Starte {name}, wenn das Meeting beginnt.',
 	'panel.brief': 'Vorbereitung',
 	'panel.brief.preparing': 'Wird vorbereitet …',
 	'panel.brief.failed': 'Vorbereitung ging nicht',
-	'panel.ask.named': 'Frag {name} …',
 	'panel.followup': 'Nachbereitung',
 	'panel.followup.hint': 'Nichts wird geschrieben, bevor du „Übernehmen“ klickst.',
 	'panel.proposal.apply': 'Übernehmen',
@@ -525,11 +523,9 @@ export const en: Record<Key, string> = {
 	'panel.prepare': 'Prepare',
 	'panel.prepare.title': 'Before the meeting: reads up on the other side and writes a briefing',
 	'panel.idle.prepare': 'Or prepare the meeting beforehand.',
-	'panel.idle.named': 'Start {name} when the meeting begins.',
 	'panel.brief': 'Briefing',
 	'panel.brief.preparing': 'Preparing…',
 	'panel.brief.failed': 'Preparation failed',
-	'panel.ask.named': 'Ask {name}…',
 	'panel.followup': 'Follow-up',
 	'panel.followup.hint': 'Nothing is written until you click “Apply”.',
 	'panel.proposal.apply': 'Apply',
@@ -675,4 +671,14 @@ export function translate(
 /** The locale for Intl / toLocaleString. */
 export function locale(lang: Lang): string {
 	return lang === 'en' ? 'en-US' : 'de-DE';
+}
+
+/** The Souffleur in `text` called `name` (the profile's), without article: "Starte den Souffleur"
+ *  → "Starte Prompter", "the Souffleur" → "Prompter". The same rule as `text::rename` in the app. */
+export function rename(text: string, name: string): string {
+	if (!name || name === 'Souffleur') return text;
+	return text
+		.replace(/\b(Der|Den|The|der|den|dem|the) Souffleur\b/g, name)
+		.replace(/\bdes Souffleurs\b/g, name)
+		.replaceAll('Souffleur', name);
 }

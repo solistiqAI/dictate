@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { LINUX, WINDOWS, de, en, translate, type Key } from './strings.ts';
+import { LINUX, WINDOWS, de, en, rename, translate, type Key } from './strings.ts';
 
 const placeholders = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
 
@@ -43,4 +43,10 @@ test('no Mac, Apple model or Neural Engine on Windows and Linux', () => {
 	assert.equal(translate('en', 'keys.cmd', undefined, 'windows'), 'Win');
 	assert.equal(translate('de', 'keys.cmd', undefined, 'linux'), 'Super');
 	assert.equal(translate('de', 'keys.cmd'), '⌘');
+});
+
+test('the Souffleur takes the profile\'s name, without article', () => {
+	assert.equal(rename('Starte den Souffleur, wenn das Meeting beginnt.', 'Prompter'), 'Starte Prompter, wenn das Meeting beginnt.');
+	assert.equal(rename('Ask the Souffleur…', 'Prompter'), 'Ask Prompter…');
+	assert.equal(rename('Souffleur starten', ''), 'Souffleur starten');
 });
