@@ -203,6 +203,10 @@ enum Command {
         /// Only the preparation (the profile's `prepare_prompt`): print the briefing and stop.
         #[arg(long)]
         prepare_only: bool,
+        /// With `--prepare-only`: the meeting to prepare ("first call with Example GmbH, Thursday
+        /// 10:00") instead of the one the calendar has now or next.
+        #[arg(long, requires = "prepare_only")]
+        meeting: Option<String>,
     },
     /// Draw the bar at the bottom of the screen into a PNG (transparent; composite on dark).
     #[command(hide = true)]
@@ -343,9 +347,10 @@ fn main() -> Result<()> {
             file,
             model,
             prepare_only,
+            meeting,
         }) => match (command, file) {
             (Some(command), _) => saved_meetings(command),
-            (None, _) if prepare_only => souffleur_prepare(model).map(|_| ()),
+            (None, _) if prepare_only => souffleur_prepare(model, meeting.as_deref()).map(|_| ()),
             (None, Some(file)) => souffleur(&file, model),
             (None, None) => {
                 bail!("dictate souffleur <recording.wav> | list | show [latest|N] (see --help)")
@@ -601,7 +606,10 @@ fn usage_report(days: Option<i64>, post: bool) -> Result<()> {
 
 /// `dictate souffleur --prepare-only` and the start of a replay: the briefing, printed (None
 /// when the profile asks for none).
-fn souffleur_prepare(model: Option<String>) -> Result<Option<protocol::MeetingBrief>> {
+fn souffleur_prepare(
+    model: Option<String>,
+    meeting: Option<&str>,
+) -> Result<Option<protocol::MeetingBrief>> {
     if !brief::can_prepare() {
         eprintln!("the profile has no prepare_prompt: no briefing");
         return Ok(None);
@@ -611,7 +619,7 @@ fn souffleur_prepare(model: Option<String>) -> Result<Option<protocol::MeetingBr
         config.prepare_model = model;
     }
     let started = Instant::now();
-    let made = brief::prepare(&config, &|activity| {
+    let made = brief::prepare(&config, meeting, &|activity| {
         println!(
             "[{:5.1}s]    (preparing {activity})",
             started.elapsed().as_secs_f32()
@@ -634,7 +642,7 @@ fn souffleur_prepare(model: Option<String>) -> Result<Option<protocol::MeetingBr
 fn souffleur(file: &std::path::Path, model: Option<String>) -> Result<()> {
     use std::sync::{Arc, Mutex};
     let slot: brief::BriefSlot = Default::default();
-    if let Some(made) = souffleur_prepare(None)? {
+    if let Some(made) = souffleur_prepare(None, None)? {
         slot.lock().unwrap().brief = Some(made);
     }
     let mut config = config::Config::load(&config::Config::path()).unwrap_or_default();

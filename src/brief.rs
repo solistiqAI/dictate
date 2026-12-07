@@ -92,7 +92,7 @@ pub fn start_prepare(config: Config, slot: BriefSlot, sink: Sink) {
             drop(s);
             sink(Update::Brief(Some(brief)));
         };
-        let brief = prepare(&config, &|activity| publish(preparing(activity)));
+        let brief = prepare(&config, None, &|activity| publish(preparing(activity)));
         publish(brief);
     });
 }
@@ -106,8 +106,9 @@ fn preparing(activity: &str) -> MeetingBrief {
 }
 
 /// The preparation, blocking: `activity` hears what it reads. Never fails: a problem is a
-/// briefing in state "failed" with the reason.
-pub fn prepare(config: &Config, activity: &dyn Fn(&str)) -> MeetingBrief {
+/// briefing in state "failed" with the reason. `meeting` names the meeting instead of the
+/// calendar (`dictate souffleur --prepare-only --meeting "…"`, to try it for any meeting).
+pub fn prepare(config: &Config, meeting: Option<&str>, activity: &dyn Fn(&str)) -> MeetingBrief {
     let failed = |why: String| MeetingBrief {
         state: "failed".into(),
         activity: why,
@@ -140,11 +141,18 @@ pub fn prepare(config: &Config, activity: &dyn Fn(&str)) -> MeetingBrief {
         .arg("--allowedTools")
         .args(&souffleur.allowed_tools)
         .current_dir(meeting::agent_folder(config));
-    let input = format!(
+    let mut input = format!(
         "{} {}",
         crate::text::pick("Jetzt ist", "It is now"),
         meeting::when(meeting::now())
     );
+    if let Some(named) = meeting.map(str::trim).filter(|m| !m.is_empty()) {
+        input.push_str(crate::text::pick(
+            ". Bereite diesen Termin vor, nicht den aus dem Kalender: ",
+            ". Prepare this meeting, not the one in the calendar: ",
+        ));
+        input.push_str(named);
+    }
     let started = Instant::now();
     eprintln!(
         "souffleur: preparing with {} in {}",
