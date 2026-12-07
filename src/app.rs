@@ -369,7 +369,11 @@ pub fn run(settings: Settings) -> Result<()> {
                 event: WindowEvent::CloseRequested,
                 ..
             } if panel.as_ref().is_some_and(|w| w.id() == window_id) => {
-                // Closing the panel does not stop the meeting; the menu or the page shows it again.
+                // Closing the panel ends a running meeting, as "Beenden" does (final list,
+                // transcript, proposals); the menu or the page shows the panel again.
+                if let Some(m) = &meeting {
+                    m.stop();
+                }
                 panel = None;
             }
             Event::UserEvent(Ui::Meeting(update)) => {
