@@ -1,9 +1,11 @@
 <script lang="ts">
 	// The Souffleur's side panel (index.html?view=panel): its own narrow window next to the call.
 	import Icon from '../components/Icon.svelte';
+	import Brief from './Brief.svelte';
 	import Card from './Card.svelte';
 	import Highlights from './Highlights.svelte';
 	import Meter from './Meter.svelte';
+	import Proposals from './Proposals.svelte';
 	import Transcript from './Transcript.svelte';
 	import { send } from '../lib/bridge.svelte.ts';
 	import { t } from '../lib/i18n.svelte.ts';
@@ -62,6 +64,20 @@
 	const problem = $derived(phase !== 'problem' ? (status?.problem ?? '') : '');
 	const systemOff = $derived(!status || status.system_audio === 'off');
 
+	// The profile's name for the Souffleur ("" = the app's own).
+	const name = $derived(meeting?.name || 'Souffleur');
+	const brief = $derived(meeting?.brief ?? null);
+	const proposals = $derived(meeting?.proposals ?? []);
+	// The briefing is open before the meeting and folds away once the first answer comes in
+	// (one click brings it back).
+	let showBrief = $state(true);
+	let hadCards = false;
+	$effect(() => {
+		const has = cards.length > 0;
+		if (has && !hadCards && running) showBrief = false;
+		hadCards = has;
+	});
+
 	let showTranscript = $state(true);
 	let showHighlights = $state(true);
 	const highlights = $derived(meeting?.highlights ?? []);
@@ -98,7 +114,7 @@
 			<div class="title" data-drag>
 				<!-- The window keeps macOS's buttons top left; in a browser (mock) stand-ins. -->
 				{#if !window.ipc}<span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>{/if}
-				<span class="name" data-drag>Souffleur</span>
+				<span class="name" data-drag>{name}</span>
 				{#if running && meeting?.started}
 					<span class="elapsed" data-drag>{elapsed(now - meeting.started)}</span>
 				{:else if meeting?.started}
@@ -159,6 +175,12 @@
 
 	<!-- Between header and question field; scrolls as a whole only when the window is too short. -->
 	<div class="body">
+		{#if brief}
+			<Brief {brief} bind:open={showBrief} />
+		{/if}
+		{#if !running && proposals.length}
+			<Proposals {proposals} />
+		{/if}
 		{#if highlights.length}
 			<Highlights items={highlights} bind:open={showHighlights} />
 		{/if}
@@ -181,7 +203,7 @@
 						<p>{t('panel.listening')}</p>
 						<p class="muted">{t('panel.ask_below')}</p>
 					{:else}
-						<p>{t('panel.idle')}</p>
+						<p>{meeting?.name ? t('panel.idle.named', { name: meeting.name }) : t('panel.idle')}</p>
 						<p class="muted">{t('panel.idle.hint')}</p>
 						{#if meeting?.resumable}
 							<button type="button" class="btn primary big" title={t('panel.resume.title')} onclick={resume}
@@ -191,6 +213,15 @@
 							<button type="button" class="btn primary big" onclick={() => send({ type: 'start_meeting' })}
 								>{t('panel.start')}</button
 							>
+							{#if meeting?.can_prepare && !brief}
+								<p class="muted or">{t('panel.idle.prepare')}</p>
+								<button
+									type="button"
+									class="btn"
+									title={t('panel.prepare.title')}
+									onclick={() => send({ type: 'prepare_meeting' })}>{t('panel.prepare')}</button
+								>
+							{/if}
 						{/if}
 					{/if}
 				</div>
@@ -210,7 +241,11 @@
 				class="question"
 				rows="1"
 				style:--full="{full}px"
-				placeholder={running ? t('panel.ask.placeholder') : t('panel.ask.off')}
+				placeholder={running
+					? meeting?.name
+						? t('panel.ask.named', { name: meeting.name })
+						: t('panel.ask.placeholder')
+					: t('panel.ask.off')}
 				aria-label={t('panel.ask')}
 				disabled={!running}
 				bind:value={question}
@@ -283,11 +318,16 @@
 		padding-left: 2px;
 	}
 	.name {
+		flex: none;
 		font-size: 15px;
 		font-weight: 650;
 		letter-spacing: -0.3px;
 	}
 	.elapsed {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 		font-size: 12px;
 		color: var(--muted);
 		font-variant-numeric: tabular-nums;
@@ -435,6 +475,10 @@
 	.empty p + p {
 		margin-top: 6px;
 		font-size: 12px;
+	}
+	.empty .or {
+		margin-top: 14px;
+		margin-bottom: 6px;
 	}
 	.big {
 		margin-top: 16px;

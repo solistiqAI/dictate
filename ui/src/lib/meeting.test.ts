@@ -16,6 +16,8 @@ test('fixture events build a meeting', () => {
 	assert.equal(meeting.status.agent, 'thinking');
 	assert.equal(meeting.status.activity, 'Sucht im CRM');
 	assert.deepEqual(meeting.highlights, ['Nächster Termin: **5.11., 16 Uhr**', 'Kontakt: Jana Vogt (BD)']);
+	assert.equal(meeting.brief?.state, 'ready');
+	assert.deepEqual(meeting.proposals.map((p) => [p.id, p.state]), [[0, 'done']]);
 });
 
 test('same id replaces, new id appends, nothing before the snapshot', () => {
@@ -28,6 +30,10 @@ test('same id replaces, new id appends, nothing before the snapshot', () => {
 		cards: [],
 		highlights: [],
 		resumable: false,
+		name: '',
+		can_prepare: false,
+		brief: null,
+		proposals: [],
 		status: {
 			agent: 'listening',
 			activity: '',
@@ -54,6 +60,10 @@ test('empty line and empty finished card are removed', () => {
 		cards: [{ id: 4, at: 0, title: 'Entwurf', body: '…', question: null, pending: true }],
 		highlights: [],
 		resumable: false,
+		name: '',
+		can_prepare: false,
+		brief: null,
+		proposals: [],
 		status: {
 			agent: 'listening',
 			activity: '',

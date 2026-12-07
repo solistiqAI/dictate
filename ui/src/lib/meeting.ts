@@ -5,7 +5,16 @@ import type { Event, Meeting } from './protocol.ts';
 
 export type MeetingEvent = Extract<
 	Event,
-	{ type: 'meeting' | 'meeting_line' | 'meeting_card' | 'meeting_status' | 'meeting_highlights' }
+	{
+		type:
+			| 'meeting'
+			| 'meeting_line'
+			| 'meeting_card'
+			| 'meeting_status'
+			| 'meeting_highlights'
+			| 'meeting_brief'
+			| 'meeting_proposal';
+	}
 >;
 
 export function isMeetingEvent(event: Event): event is MeetingEvent {
@@ -14,7 +23,9 @@ export function isMeetingEvent(event: Event): event is MeetingEvent {
 		event.type === 'meeting_line' ||
 		event.type === 'meeting_card' ||
 		event.type === 'meeting_status' ||
-		event.type === 'meeting_highlights'
+		event.type === 'meeting_highlights' ||
+		event.type === 'meeting_brief' ||
+		event.type === 'meeting_proposal'
 	);
 }
 
@@ -53,6 +64,8 @@ export function applyMeeting(meeting: Meeting | null, event: MeetingEvent): Meet
 		if (card.pending || card.title || card.body) upsert(meeting.cards, card);
 		else remove(meeting.cards, card.id);
 	} else if (event.type === 'meeting_highlights') meeting.highlights = event.highlights;
+	else if (event.type === 'meeting_brief') meeting.brief = event.brief;
+	else if (event.type === 'meeting_proposal') upsert(meeting.proposals, event.proposal);
 	else meeting.status = event.status;
 	return meeting;
 }

@@ -46,6 +46,9 @@
 		{ "type": "stop_meeting" },
 		{ "type": "resume_meeting" },
 		{ "type": "ask_meeting", "text": "Wann war der letzte Call mit Nordlicht?" },
+		{ "type": "prepare_meeting" },
+		{ "type": "apply_proposal", "id": 0 },
+		{ "type": "dismiss_proposal", "id": 1 },
 		{ "type": "open_panel" },
 		{ "type": "open_page", "page": "meeting" },
 		{ "type": "open_url", "url": "https://www.notion.so/abc" },
@@ -140,7 +143,11 @@
 					"ending": false
 				},
 				"highlights": ["Nordlicht: Pilot läuft seit 12.10., **Go-live 1.12.**"],
-				"resumable": false
+				"resumable": false,
+				"name": "",
+				"can_prepare": false,
+				"brief": null,
+				"proposals": []
 			}
 		},
 		{ "type": "meeting_line", "line": { "id": 3, "who": "me", "at": 1793526500.0, "text": "Genau, und", "live": true } },
@@ -163,6 +170,26 @@
 		{
 			"type": "meeting_highlights",
 			"highlights": ["Nächster Termin: **5.11., 16 Uhr**", "Kontakt: Jana Vogt (BD)"]
+		},
+		{
+			"type": "meeting_brief",
+			"brief": {
+				"state": "ready",
+				"title": "Kennenlernen · Nordlicht · 14:00",
+				"activity": "",
+				"sections": [{ "heading": "Auf einen Blick", "body": "- Großhandel, **ERP: Example ERP**" }]
+			}
+		},
+		{
+			"type": "meeting_proposal",
+			"proposal": {
+				"id": 0,
+				"kind": "Aufgabe",
+				"title": "Datenexport an Nordlicht schicken",
+				"body": "Fällig **8.11.**",
+				"state": "done",
+				"result": "https://crm.example.com/tasks/9"
+			}
 		}
 	]
 }

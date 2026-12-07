@@ -110,6 +110,43 @@ export interface Meeting {
 	highlights: string[];
 	/** Stopped, and it can go on ("Fortsetzen"). */
 	resumable: boolean;
+	/** What the profile calls the Souffleur in the panel's title; "" = "Souffleur". */
+	name: string;
+	/** The profile has a prepare prompt: the panel offers "Vorbereiten" before the meeting. */
+	can_prepare: boolean;
+	/** The preparation before the meeting (the profile's prepare prompt); null = none. */
+	brief: MeetingBrief | null;
+	/** After the meeting: what the agent proposes to record; nothing is written before "apply". */
+	proposals: MeetingProposal[];
+}
+
+/** The preparation: written by a separate agent run before or at the start of the meeting. */
+export interface MeetingBrief {
+	state: 'preparing' | 'ready' | 'failed';
+	/** One line: what meeting, with whom, when ("Kennenlernen · Example GmbH · 14:00"). */
+	title: string;
+	/** While preparing: what it reads now; when failed: why. */
+	activity: string;
+	/** In the profile's order; Markdown bodies. */
+	sections: MeetingBriefSection[];
+}
+
+export interface MeetingBriefSection {
+	heading: string;
+	body: string;
+}
+
+/** One thing the agent proposes to record after the meeting (a note, a task, a mail draft). */
+export interface MeetingProposal {
+	id: number;
+	/** The profile's kind, shown as a label ("Notiz", "Aufgabe", "Mail-Entwurf"). */
+	kind: string;
+	title: string;
+	/** Markdown: what would be written. */
+	body: string;
+	state: 'open' | 'applying' | 'done' | 'dismissed' | 'failed';
+	/** When done: a link to what was made; when failed: why. */
+	result: string;
 }
 
 export interface Word {
@@ -187,6 +224,9 @@ export type Request =
 	| { type: 'stop_meeting' }
 	| { type: 'resume_meeting' }
 	| { type: 'ask_meeting'; text: string }
+	| { type: 'prepare_meeting' }
+	| { type: 'apply_proposal'; id: number }
+	| { type: 'dismiss_proposal'; id: number }
 	| { type: 'open_panel' }
 	| { type: 'open_page'; page: Page }
 	| { type: 'open_url'; url: string }
@@ -204,4 +244,6 @@ export type Event =
 	| { type: 'meeting_line'; line: MeetingLine }
 	| { type: 'meeting_card'; card: MeetingCard }
 	| { type: 'meeting_status'; status: MeetingStatus }
-	| { type: 'meeting_highlights'; highlights: string[] };
+	| { type: 'meeting_highlights'; highlights: string[] }
+	| { type: 'meeting_brief'; brief: MeetingBrief | null }
+	| { type: 'meeting_proposal'; proposal: MeetingProposal };
