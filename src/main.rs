@@ -207,6 +207,10 @@ enum Command {
         /// 10:00") instead of the one the calendar has now or next.
         #[arg(long, requires = "prepare_only")]
         meeting: Option<String>,
+        /// After the replay, apply every proposal as "Übernehmen" would (writes for real: only
+        /// with a test account).
+        #[arg(long, conflicts_with = "prepare_only")]
+        apply: bool,
     },
     /// Draw the bar at the bottom of the screen into a PNG (transparent; composite on dark).
     #[command(hide = true)]
@@ -348,10 +352,11 @@ fn main() -> Result<()> {
             model,
             prepare_only,
             meeting,
+            apply,
         }) => match (command, file) {
             (Some(command), _) => saved_meetings(command),
             (None, _) if prepare_only => souffleur_prepare(model, meeting.as_deref()).map(|_| ()),
-            (None, Some(file)) => souffleur(&file, model),
+            (None, Some(file)) => souffleur(&file, model, apply),
             (None, None) => {
                 bail!("dictate souffleur <recording.wav> | list | show [latest|N] (see --help)")
             }
@@ -639,7 +644,7 @@ fn souffleur_prepare(
 }
 
 /// `dictate souffleur <wav>`: see the subcommand.
-fn souffleur(file: &std::path::Path, model: Option<String>) -> Result<()> {
+fn souffleur(file: &std::path::Path, model: Option<String>, apply: bool) -> Result<()> {
     use std::sync::{Arc, Mutex};
     let slot: brief::BriefSlot = Default::default();
     if let Some(made) = souffleur_prepare(None, None)? {
@@ -651,6 +656,7 @@ fn souffleur(file: &std::path::Path, model: Option<String>) -> Result<()> {
     }
     let started = std::time::Instant::now();
     let last = Mutex::new((String::new(), String::new()));
+    let applying = config.clone();
     let sink: meeting::Sink = Arc::new(move |update| {
         let t = started.elapsed().as_secs_f32();
         match update {
@@ -683,7 +689,7 @@ fn souffleur(file: &std::path::Path, model: Option<String>) -> Result<()> {
             }
             meeting::Update::Proposals(list) => {
                 println!("[{t:5.1}s] ## proposals ({})", list.len());
-                for p in list {
+                for p in &list {
                     println!(
                         "- [{}] {}\n  {}\n  -> {}",
                         p.view.kind,
@@ -693,6 +699,25 @@ fn souffleur(file: &std::path::Path, model: Option<String>) -> Result<()> {
                     );
                 }
                 println!();
+                if apply {
+                    let tools = profile::current().souffleur.follow_up_tools.clone();
+                    for p in &list {
+                        let Some(tool) = tools.get(&p.view.kind) else {
+                            continue;
+                        };
+                        let result = brief::apply(&applying, tool, p);
+                        println!(
+                            "[{:5.1}s] applied [{}] {}: {}",
+                            started.elapsed().as_secs_f32(),
+                            p.view.kind,
+                            p.view.title,
+                            match result {
+                                Ok(link) => format!("done {link}"),
+                                Err(e) => format!("failed {e:#}"),
+                            }
+                        );
+                    }
+                }
             }
             meeting::Update::Ended { problem, .. } => {
                 println!("[{t:5.1}s] ended {}", problem.unwrap_or_default())
