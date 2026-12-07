@@ -3,6 +3,7 @@
 mod app;
 mod audio;
 mod bar;
+mod brief;
 mod correct;
 mod feedback;
 mod format;
@@ -196,9 +197,12 @@ enum Command {
         command: Option<SouffleurCommand>,
         /// The recording to play as "Andere".
         file: Option<PathBuf>,
-        /// Claude model instead of `meeting_model`.
+        /// Claude model instead of `meeting_model` (with `--prepare-only`: `prepare_model`).
         #[arg(long)]
         model: Option<String>,
+        /// Only the preparation (the profile's `prepare_prompt`): print the briefing and stop.
+        #[arg(long)]
+        prepare_only: bool,
     },
     /// Draw the bar at the bottom of the screen into a PNG (transparent; composite on dark).
     #[command(hide = true)]
@@ -338,8 +342,10 @@ fn main() -> Result<()> {
             command,
             file,
             model,
+            prepare_only,
         }) => match (command, file) {
             (Some(command), _) => saved_meetings(command),
+            (None, _) if prepare_only => souffleur_prepare(model).map(|_| ()),
             (None, Some(file)) => souffleur(&file, model),
             (None, None) => {
                 bail!("dictate souffleur <recording.wav> | list | show [latest|N] (see --help)")
@@ -593,9 +599,44 @@ fn usage_report(days: Option<i64>, post: bool) -> Result<()> {
     Ok(())
 }
 
+/// `dictate souffleur --prepare-only` and the start of a replay: the briefing, printed (None
+/// when the profile asks for none).
+fn souffleur_prepare(model: Option<String>) -> Result<Option<protocol::MeetingBrief>> {
+    if !brief::can_prepare() {
+        eprintln!("the profile has no prepare_prompt: no briefing");
+        return Ok(None);
+    }
+    let mut config = config::Config::load(&config::Config::path()).unwrap_or_default();
+    if let Some(model) = model {
+        config.prepare_model = model;
+    }
+    let started = Instant::now();
+    let made = brief::prepare(&config, &|activity| {
+        println!(
+            "[{:5.1}s]    (preparing {activity})",
+            started.elapsed().as_secs_f32()
+        )
+    });
+    println!(
+        "[{:5.1}s] briefing: {}",
+        started.elapsed().as_secs_f32(),
+        made.state
+    );
+    if made.state == "ready" {
+        println!("{}\n", brief::markdown(&made));
+    } else {
+        println!("{}\n", made.activity);
+    }
+    Ok(Some(made))
+}
+
 /// `dictate souffleur <wav>`: see the subcommand.
 fn souffleur(file: &std::path::Path, model: Option<String>) -> Result<()> {
     use std::sync::{Arc, Mutex};
+    let slot: brief::BriefSlot = Default::default();
+    if let Some(made) = souffleur_prepare(None)? {
+        slot.lock().unwrap().brief = Some(made);
+    }
     let mut config = config::Config::load(&config::Config::path()).unwrap_or_default();
     if let Some(model) = model {
         config.meeting_model = model;
@@ -632,6 +673,19 @@ fn souffleur(file: &std::path::Path, model: Option<String>) -> Result<()> {
                     println!("[{t:5.1}s]    problem: {}", s.problem);
                 }
             }
+            meeting::Update::Proposals(list) => {
+                println!("[{t:5.1}s] ## proposals ({})", list.len());
+                for p in list {
+                    println!(
+                        "- [{}] {}\n  {}\n  -> {}",
+                        p.view.kind,
+                        p.view.title,
+                        p.view.body.replace('\n', "\n  "),
+                        p.instructions.replace('\n', " ")
+                    );
+                }
+                println!();
+            }
             meeting::Update::Ended { problem, .. } => {
                 println!("[{t:5.1}s] ended {}", problem.unwrap_or_default())
             }
@@ -654,6 +708,7 @@ fn souffleur(file: &std::path::Path, model: Option<String>) -> Result<()> {
             folder: std::env::temp_dir().join("dictate-souffleur"),
             replay: Some(file.to_path_buf()),
             resume: None,
+            brief: slot,
         },
         sink,
     );

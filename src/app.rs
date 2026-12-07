@@ -233,6 +233,10 @@ pub fn run(settings: Settings) -> Result<()> {
     let mut view = MeetingView::default();
     // The meeting that stopped last, for "Fortsetzen".
     let mut last_meeting: Option<meeting::Resume> = None;
+    // The briefing (made before or at the start of a meeting), shared with the running meeting,
+    // and what the agent proposed after the last one (with what applying each needs).
+    let brief_slot: crate::brief::BriefSlot = Default::default();
+    let mut proposals: Vec<crate::brief::Proposal> = Vec::new();
     // What the last learned correction replaced, for "Rückgängig": the settings and, when the
     // replacements file changed, its old text.
     let mut undo: Option<(Config, Option<String>)> = None;
@@ -395,6 +399,30 @@ pub fn run(settings: Settings) -> Result<()> {
                     meeting::Update::Highlights(highlights) => {
                         view.highlights = highlights.clone();
                         Some(PageEvent::MeetingHighlights { highlights })
+                    }
+                    meeting::Update::Brief(brief) => {
+                        view.brief = brief.clone();
+                        Some(PageEvent::MeetingBrief { brief })
+                    }
+                    meeting::Update::Proposals(list) => {
+                        view.proposals = list.iter().map(|p| p.view.clone()).collect();
+                        proposals = list;
+                        meeting_dirty = true;
+                        None
+                    }
+                    meeting::Update::Applied { id, ok, result } => {
+                        let state = if ok { "done" } else { "failed" };
+                        for p in proposals.iter_mut().filter(|p| p.view.id == id) {
+                            p.view.state = state.into();
+                            p.view.result = result.clone();
+                        }
+                        view.proposals.iter_mut().find(|p| p.id == id).map(|p| {
+                            p.state = state.into();
+                            p.result = result;
+                            PageEvent::MeetingProposal {
+                                proposal: p.clone(),
+                            }
+                        })
                     }
                     meeting::Update::Ended { problem, resume } => {
                         meeting = None;
@@ -759,6 +787,7 @@ pub fn run(settings: Settings) -> Result<()> {
                         eprintln!("window: page loaded");
                         page_dirty = true;
                         w.loaded();
+                        name_view(&mut view);
                         w.send(&PageEvent::Meeting {
                             meeting: Box::new(view.clone()),
                         });
@@ -920,6 +949,79 @@ pub fn run(settings: Settings) -> Result<()> {
                         Some(_) => {}
                         None => note(text::souffleur_not_running()),
                     },
+                    Request::PrepareMeeting => {
+                        show_panel = true;
+                        if meeting.is_none()
+                            && crate::brief::can_prepare()
+                            && !brief_slot.lock().unwrap().preparing()
+                        {
+                            brief_slot.lock().unwrap().clear();
+                            proposals.clear();
+                            view.proposals.clear();
+                            crate::brief::start_prepare(
+                                config.clone(),
+                                brief_slot.clone(),
+                                meeting_sink(&proxy),
+                            );
+                        }
+                    }
+                    Request::ApplyProposal { id } => {
+                        let tools = crate::profile::current().souffleur.follow_up_tools.clone();
+                        if let Some(p) = proposals.iter_mut().find(|p| {
+                            p.view.id == id && !matches!(p.view.state.as_str(), "done" | "applying")
+                        }) {
+                            match tools.get(&p.view.kind).cloned() {
+                                Some(tool) => {
+                                    p.view.state = "applying".into();
+                                    p.view.result = String::new();
+                                    let proposal = p.clone();
+                                    let config = config.clone();
+                                    let sink = meeting_sink(&proxy);
+                                    std::thread::spawn(move || {
+                                        let (ok, result) =
+                                            match crate::brief::apply(&config, &tool, &proposal) {
+                                                Ok(link) => (true, link),
+                                                Err(e) => {
+                                                    eprintln!("souffleur: apply: {e:#}");
+                                                    (false, format!("{e:#}"))
+                                                }
+                                            };
+                                        sink(meeting::Update::Applied { id, ok, result });
+                                    });
+                                }
+                                None => {
+                                    p.view.state = "failed".into();
+                                    p.view.result = format!("no tool for {}", p.view.kind);
+                                }
+                            }
+                            let changed = p.view.clone();
+                            if let Some(v) = view.proposals.iter_mut().find(|v| v.id == id) {
+                                *v = changed.clone();
+                            }
+                            for w in [&main_window, &panel].into_iter().flatten() {
+                                w.send(&PageEvent::MeetingProposal {
+                                    proposal: changed.clone(),
+                                });
+                            }
+                        }
+                    }
+                    Request::DismissProposal { id } => {
+                        if let Some(p) = proposals
+                            .iter_mut()
+                            .find(|p| p.view.id == id && p.view.state == "open")
+                        {
+                            p.view.state = "dismissed".into();
+                            let changed = p.view.clone();
+                            if let Some(v) = view.proposals.iter_mut().find(|v| v.id == id) {
+                                *v = changed.clone();
+                            }
+                            for w in [&main_window, &panel].into_iter().flatten() {
+                                w.send(&PageEvent::MeetingProposal {
+                                    proposal: changed.clone(),
+                                });
+                            }
+                        }
+                    }
                     Request::OpenPanel => show_panel = true,
                     Request::OpenPage { page } => {
                         show_page = Some((page_name(&page), None));
@@ -981,7 +1083,11 @@ pub fn run(settings: Settings) -> Result<()> {
                         &replacements_path,
                         &proxy,
                         Some(resume),
+                        brief_slot.clone(),
                     ));
+                    // New proposals come at the new end.
+                    proposals.clear();
+                    view.proposals.clear();
                     // What it had stays in the panel; the clock keeps the first start.
                     view.running = true;
                     view.resumable = false;
@@ -996,11 +1102,33 @@ pub fn run(settings: Settings) -> Result<()> {
             }
         }
         if begin_meeting && meeting.is_none() {
-            meeting = Some(start_meeting(&config, &replacements_path, &proxy, None));
+            {
+                // A briefing a meeting already had belongs to that one; one made just now stays.
+                let mut slot = brief_slot.lock().unwrap();
+                if slot.given || slot.brief.as_ref().is_some_and(|b| b.state == "failed") {
+                    slot.clear();
+                }
+            }
+            if crate::brief::can_prepare() && brief_slot.lock().unwrap().brief.is_none() {
+                crate::brief::start_prepare(
+                    config.clone(),
+                    brief_slot.clone(),
+                    meeting_sink(&proxy),
+                );
+            }
+            meeting = Some(start_meeting(
+                &config,
+                &replacements_path,
+                &proxy,
+                None,
+                brief_slot.clone(),
+            ));
             last_meeting = None;
+            proposals.clear();
             view = MeetingView {
                 running: true,
                 started: Some(history::now()),
+                brief: brief_slot.lock().unwrap().brief.clone(),
                 ..MeetingView::default()
             };
             meeting_dirty = true;
@@ -1032,6 +1160,7 @@ pub fn run(settings: Settings) -> Result<()> {
             }
         }
         if meeting_dirty {
+            name_view(&mut view);
             let event = PageEvent::Meeting {
                 meeting: Box::new(view.clone()),
             };
@@ -1111,11 +1240,8 @@ fn start_meeting(
     replacements: &std::path::Path,
     proxy: &EventLoopProxy<Ui>,
     resume: Option<meeting::Resume>,
+    brief: crate::brief::BriefSlot,
 ) -> meeting::Handle {
-    let proxy = std::sync::Mutex::new(proxy.clone());
-    let sink: meeting::Sink = std::sync::Arc::new(move |update| {
-        let _ = proxy.lock().unwrap().send_event(Ui::Meeting(update));
-    });
     meeting::start(
         meeting::Setup {
             config: config.clone(),
@@ -1123,9 +1249,24 @@ fn start_meeting(
             folder: meeting::folder(),
             replay: None,
             resume,
+            brief,
         },
-        sink,
+        meeting_sink(proxy),
     )
+}
+
+/// Where the Souffleur's updates go (the meeting, its preparation, applied proposals).
+fn meeting_sink(proxy: &EventLoopProxy<Ui>) -> meeting::Sink {
+    let proxy = std::sync::Mutex::new(proxy.clone());
+    std::sync::Arc::new(move |update| {
+        let _ = proxy.lock().unwrap().send_event(Ui::Meeting(update));
+    })
+}
+
+/// What the profile says about the panel: its name for the Souffleur, whether it prepares.
+fn name_view(view: &mut MeetingView) {
+    view.name = crate::profile::current().souffleur.name.clone();
+    view.can_prepare = crate::brief::can_prepare();
 }
 
 /// A page the window knows, by the name the page sent.

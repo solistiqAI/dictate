@@ -24,8 +24,9 @@ use serde_json::{Value, json};
 
 use crate::asr::{self, Asr};
 use crate::audio::{Clip, MODEL_RATE, Recorder, resample};
+use crate::brief::{self, BriefSlot};
 use crate::config::Config;
-use crate::protocol::{MeetingCard, MeetingLine, MeetingStatus};
+use crate::protocol::{MeetingBrief, MeetingCard, MeetingLine, MeetingStatus};
 use crate::replace::Corrector;
 
 const PROMPT: &str = include_str!("meeting-prompt.txt");
@@ -56,6 +57,31 @@ fn warmup(tools: &[String], now: &str) -> String {
          weiter und antworte nur mit -"
     )
 }
+/// The first message when a briefing was made before: it stands in for the calendar lookup.
+fn warmup_with_brief(tools: &[String], now: &str, brief: &str) -> String {
+    let load = if tools.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Lade zuerst mit ToolSearch die Werkzeuge, die du am häufigsten brauchst (select:{}).",
+            tools.join(",")
+        )
+    };
+    format!(
+        "Das Meeting beginnt gleich, jetzt ist {now}.{load} Vorbereitet ist es schon, das ist die \
+         Vorbereitung (nimm sie als Kontext, such den Termin nicht noch einmal, gib sie nicht als \
+         Karte wieder):\n\n{brief}\n\nAntworte nur mit -"
+    )
+}
+
+/// A briefing that came in while the meeting runs: context for the agent, no answer.
+fn brief_message(brief: &str) -> String {
+    format!(
+        "[Vorbereitung] Die Vorbereitung für dieses Meeting ist fertig. Nimm sie als Kontext, gib \
+         sie nicht als Karte wieder, antworte nur mit -\n\n{brief}"
+    )
+}
+
 /// How often the sources are read, levels sent, live text refreshed.
 const TICK: Duration = Duration::from_millis(100);
 const STATUS_EVERY: Duration = Duration::from_millis(250);
@@ -77,15 +103,11 @@ fn feed_now(words: usize, asked: bool, paused: Duration) -> bool {
         || paused >= FEED_LONG_PAUSE
 }
 
-// Read access to the profile's `souffleur.allowed_tools` goes without asking: the meeting is
-// live, a permission check per lookup costs seconds. Everything else follows the user's own
-// Claude Code settings.
-//
-// Read-only is only asked for in the prompt for now (thomas, 2026-11-03: the feature is still being
-// discussed). Harder would be `--permission-mode dontAsk` with an allowlist of the read tools only
-// (search_*, get_*, list_*, read_*, `Bash(gh … view/list/search)`), so a write fails whatever
-// the model does — worth it before others use it, and because people in the meeting speak into
-// the agent's input.
+// The profile's `souffleur.allowed_tools` run without asking: the meeting is live, a permission
+// check per lookup costs seconds. Everything else is refused (`--permission-mode dontAsk`), so
+// read-only holds whatever the model does when the profile lists only read tools (`search_*`,
+// `get_*`, `list_*`, `read_*` of each server rather than the whole `mcp__<server>`): people in
+// the meeting speak into the agent's input. The prompt asks for read-only too.
 #[derive(Debug)]
 pub enum Update {
     Line(MeetingLine),
@@ -93,6 +115,16 @@ pub enum Update {
     Status(MeetingStatus),
     /// "Das Wichtigste": the agent's new list of the meeting's key facts.
     Highlights(Vec<String>),
+    /// The briefing (preparation), new or changed; None: thrown away.
+    Brief(Option<MeetingBrief>),
+    /// After the meeting: what the agent proposes to record (replaces any before).
+    Proposals(Vec<brief::Proposal>),
+    /// A proposal was applied (`ok`, the link) or failed (the reason).
+    Applied {
+        id: usize,
+        ok: bool,
+        result: String,
+    },
     /// The meeting stopped: the reason when it was not asked to, and what "Fortsetzen" needs.
     Ended {
         problem: Option<String>,
@@ -125,6 +157,8 @@ pub struct Setup {
     pub replay: Option<PathBuf>,
     /// "Fortsetzen": the meeting before goes on (same transcript, same agent).
     pub resume: Option<Resume>,
+    /// The briefing, made before or while the meeting starts; the agent gets it once it is ready.
+    pub brief: BriefSlot,
 }
 
 /// A running meeting; dropping it stops it.
@@ -266,7 +300,7 @@ pub fn start(setup: Setup, sink: Sink) -> Handle {
 }
 
 /// Unix seconds with fraction.
-fn now() -> f64 {
+pub(crate) fn now() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
@@ -600,12 +634,18 @@ pub fn activity(tool: &str, input: &Value) -> String {
     match server {
         Some("crm") => pick("Sucht im CRM", "Searching the CRM").into(),
         Some("notion") => pick("Sucht in Notion", "Searching Notion").into(),
-        Some(s) if s.contains("Slack") => pick("Sucht in Slack", "Searching Slack").into(),
-        Some(s) if s.contains("Gmail") => pick("Sucht in Gmail", "Searching Gmail").into(),
-        Some(s) if s.contains("Calendar") => {
+        Some(s) if s.to_lowercase().contains("slack") => {
+            pick("Sucht in Slack", "Searching Slack").into()
+        }
+        Some(s) if s.to_lowercase().contains("gmail") => {
+            pick("Sucht in Gmail", "Searching Gmail").into()
+        }
+        Some(s) if s.to_lowercase().contains("calendar") => {
             pick("Schaut in den Kalender", "Checking the calendar").into()
         }
-        Some(s) if s.contains("Google") => pick("Sucht in Drive", "Searching Drive").into(),
+        Some(s) if s.contains("Google") || s == "drive" || s == "docs" || s == "sheets" => {
+            pick("Sucht in Drive", "Searching Drive").into()
+        }
         Some(s) => format!(
             "{} {}",
             pick("Fragt", "Asking"),
@@ -731,6 +771,24 @@ impl Transcript {
         self.write(&text);
     }
 
+    /// The briefing, where the agent got it.
+    fn brief(&mut self, brief: &MeetingBrief) {
+        let mut text = format!(
+            "> **{}:** {}\n>\n",
+            crate::text::pick("Vorbereitung", "Briefing"),
+            brief.title
+        );
+        for s in &brief.sections {
+            text.push_str(&format!("> ### {}\n", s.heading));
+            for l in s.body.lines() {
+                text.push_str(&format!("> {l}\n"));
+            }
+            text.push_str(">\n");
+        }
+        text.push('\n');
+        self.write(&text);
+    }
+
     /// At the end of the file: the last "Das Wichtigste".
     fn highlights(&mut self, list: &[String]) {
         if list.is_empty() {
@@ -848,6 +906,8 @@ fn tidy_lines(text: &str, clean: impl FnOnce(&[String]) -> Vec<String>) -> (Stri
 
 enum Turn {
     Warmup,
+    /// The briefing handed over mid-meeting: context, no card.
+    Brief,
     Listen,
     Ask {
         card: usize,
@@ -933,7 +993,7 @@ pub fn agent_path() -> std::ffi::OsString {
     std::env::join_paths(dirs).unwrap_or_default()
 }
 
-fn agent_folder(config: &Config) -> PathBuf {
+pub(crate) fn agent_folder(config: &Config) -> PathBuf {
     crate::profile::current().agent_folder(&config.meeting_folder)
 }
 
@@ -996,6 +1056,7 @@ impl Agent {
             ])
             .args(["--verbose", "--include-partial-messages"])
             .args(["--model", config.meeting_model.trim()])
+            .args(["--permission-mode", "dontAsk"])
             .args(["--append-system-prompt", &prompt(config)])
             // Only the built-in tools it may use: the others' descriptions were a third of the
             // context every turn re-reads.
@@ -1144,7 +1205,7 @@ fn asked(shared: &Shared) -> Option<(usize, String, f64)> {
 fn draft(shared: &Shared, delta: &str) {
     let warmup = matches!(
         shared.turns.lock().unwrap().front(),
-        Some(Turn::Warmup) | None
+        Some(Turn::Warmup) | Some(Turn::Brief) | None
     );
     let ask = asked(shared);
     let mut draft = shared.draft.lock().unwrap();
@@ -1220,7 +1281,7 @@ fn finish_turn(shared: &Shared, event: &Value) {
     match turn {
         // The warm-up's card is the meeting from the calendar; key facts come from the meeting.
         Some(Turn::Warmup) => list = None,
-        None => {
+        Some(Turn::Brief) | None => {
             found.clear();
             list = None;
         }
@@ -1400,11 +1461,27 @@ fn run(
     let mut agent = match Agent::start(&config, shared.clone(), session.as_deref()) {
         Ok(mut agent) => {
             if session.is_none() {
+                let tools = crate::profile::current().souffleur.warmup_tools.clone();
+                let ready = {
+                    let mut slot = setup.brief.lock().unwrap();
+                    let ready = slot.ready().cloned();
+                    if ready.is_some() {
+                        slot.given = true;
+                    }
+                    ready
+                };
                 shared.turns.lock().unwrap().push_back(Turn::Warmup);
-                agent.send(&warmup(
-                    &crate::profile::current().souffleur.warmup_tools,
-                    &when(now()),
-                ))?;
+                match ready {
+                    Some(b) => {
+                        shared.transcript.lock().unwrap().brief(&b);
+                        agent.send(&warmup_with_brief(
+                            &tools,
+                            &when(now()),
+                            &brief::markdown(&b),
+                        ))?;
+                    }
+                    None => agent.send(&warmup(&tools, &when(now())))?,
+                }
             }
             Some(agent)
         }
@@ -1546,6 +1623,27 @@ fn run(
             shared.status(|s| s.agent = "thinking".into());
         }
 
+        // A briefing that got ready while the meeting runs: once, when the agent is free.
+        if let Some(agent) = &mut agent
+            && !shared.busy()
+        {
+            let ready = {
+                let mut slot = setup.brief.lock().unwrap();
+                match slot.ready().cloned() {
+                    Some(b) if !slot.given => {
+                        slot.given = true;
+                        Some(b)
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(b) = ready {
+                shared.transcript.lock().unwrap().brief(&b);
+                shared.turns.lock().unwrap().push_back(Turn::Brief);
+                agent.send(&brief_message(&brief::markdown(&b)))?;
+            }
+        }
+
         // Said lines go once the agent is free and someone paused (or asked something).
         if let Some(agent) = &mut agent
             && !lines.unsent.is_empty()
@@ -1629,6 +1727,20 @@ fn run(
             Ok(None) => eprintln!("souffleur: nothing to keep at the end"),
             Err(e) => eprintln!("souffleur: key facts at the end: {e:#}"),
         }
+        let souffleur = crate::profile::current().souffleur.clone();
+        if !souffleur.follow_up_prompt.trim().is_empty() && !souffleur.follow_up_tools.is_empty() {
+            shared.status(|s| {
+                s.activity = crate::text::pick("Nachbereitung", "Follow-up").into();
+            });
+            let given = setup.brief.lock().unwrap().ready().cloned();
+            match brief::follow_up(&config, &transcript, given.as_ref(), &list) {
+                Ok(proposals) => {
+                    eprintln!("souffleur: {} proposals", proposals.len());
+                    sink(Update::Proposals(proposals));
+                }
+                Err(e) => eprintln!("souffleur: follow-up: {e:#}"),
+            }
+        }
         shared.status(|s| {
             s.agent = "off".into();
             s.activity = String::new();
@@ -1667,7 +1779,7 @@ fn run(
 }
 
 /// Now, for the agent: "Donnerstag, 12.11.2026, 11:05 (UTC+01:00)".
-fn when(unix: f64) -> String {
+pub(crate) fn when(unix: f64) -> String {
     let (y, mo, d, h, mi) = local(unix);
     let days = days_from_civil(y, mo, d);
     let weekday = crate::text::pick(

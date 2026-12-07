@@ -11,6 +11,7 @@
 //! Mac without a new build. The settings (`config.toml`) stay the person's: their own words and
 //! the defaults they deleted are stored as a difference to the profile's words.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, RwLock};
@@ -93,6 +94,17 @@ pub struct Souffleur {
     /// The folder the agent works in (its CLAUDE.md, what it may read); `~/` allowed. Empty = the
     /// home folder. The user's `meeting_folder` setting wins.
     pub folder: String,
+    /// What the panel calls the Souffleur ("" = "Souffleur").
+    pub name: String,
+    /// The preparation before a meeting: the instructions of a separate agent run (stronger model,
+    /// same tools) that writes a briefing, `# title` and `## section` blocks. Empty = none.
+    pub prepare_prompt: String,
+    /// After a meeting: what the agent may propose to record (a note, a task, a mail draft).
+    /// Empty = no proposals.
+    pub follow_up_prompt: String,
+    /// Proposal kind → the one tool that writes it (`"Aufgabe" = "mcp__tasks__create_task"`).
+    /// Only kinds listed here are proposed; applying one may use that tool and nothing else.
+    pub follow_up_tools: BTreeMap<String, String>,
 }
 
 impl Souffleur {
@@ -395,6 +407,21 @@ pub fn describe_from(profile: &Profile, from: &str) -> String {
         "souffleur tools: {}\n",
         profile.souffleur.allowed_tools.join(", ")
     );
+    let souffleur = &profile.souffleur;
+    if !souffleur.name.is_empty() {
+        out += &format!("souffleur name: {}\n", souffleur.name);
+    }
+    if !souffleur.prepare_prompt.trim().is_empty() {
+        out += "souffleur preparation: yes\n";
+    }
+    if !souffleur.follow_up_prompt.trim().is_empty() {
+        let kinds: Vec<String> = souffleur
+            .follow_up_tools
+            .iter()
+            .map(|(kind, tool)| format!("{kind} ({tool})"))
+            .collect();
+        out += &format!("souffleur proposals: {}\n", kinds.join(", "));
+    }
     if !profile.web_origins.is_empty() {
         out += &format!("web pages: {}\n", profile.web_origins.join(", "));
     }
@@ -412,6 +439,10 @@ mod tests {
         assert!(profile.update_from.is_empty());
         assert!(profile.web_origins.is_empty());
         assert!(profile.souffleur.context.is_empty());
+        assert!(profile.souffleur.name.is_empty());
+        assert!(profile.souffleur.prepare_prompt.is_empty());
+        assert!(profile.souffleur.follow_up_prompt.is_empty());
+        assert!(profile.souffleur.follow_up_tools.is_empty());
         assert!(profile.talk.plugin().is_none());
         assert!(
             profile
@@ -441,6 +472,16 @@ mod tests {
                 .souffleur
                 .allowed_tools
                 .contains(&"mcp__crm".to_string())
+        );
+        assert_eq!(example.souffleur.name, "Prompter");
+        assert!(!example.souffleur.prepare_prompt.is_empty());
+        assert_eq!(
+            example
+                .souffleur
+                .follow_up_tools
+                .get("Task")
+                .map(String::as_str),
+            Some("mcp__crm__create_task")
         );
     }
 

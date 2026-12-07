@@ -60,6 +60,15 @@ pub enum Request {
     AskMeeting {
         text: String,
     },
+    /// The briefing before a meeting (the profile's `prepare_prompt`); shows the side panel.
+    PrepareMeeting,
+    /// After a meeting: write this proposal (only its kind's tool), or set it aside.
+    ApplyProposal {
+        id: usize,
+    },
+    DismissProposal {
+        id: usize,
+    },
     /// Shows the side panel (the meeting does not have to run).
     OpenPanel,
     /// Shows the main window at `page` (the panel's settings button).
@@ -128,6 +137,14 @@ pub enum Event {
     MeetingHighlights {
         highlights: Vec<String>,
     },
+    /// The briefing, new or changed (None: gone).
+    MeetingBrief {
+        brief: Option<MeetingBrief>,
+    },
+    /// A proposal after the meeting, new or changed (same id).
+    MeetingProposal {
+        proposal: MeetingProposal,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -144,6 +161,52 @@ pub struct MeetingView {
     /// Stopped, and it can go on ("Fortsetzen").
     #[serde(default)]
     pub resumable: bool,
+    /// What the profile calls the Souffleur; "" = "Souffleur".
+    #[serde(default)]
+    pub name: String,
+    /// The profile has a `prepare_prompt`: the panel offers "Vorbereiten".
+    #[serde(default)]
+    pub can_prepare: bool,
+    /// The briefing before the meeting, if one was made.
+    #[serde(default)]
+    pub brief: Option<MeetingBrief>,
+    /// After the meeting: what the agent proposes to record.
+    #[serde(default)]
+    pub proposals: Vec<MeetingProposal>,
+}
+
+/// The briefing: a separate agent run before or at the start of the meeting.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MeetingBrief {
+    /// preparing | ready | failed
+    pub state: String,
+    /// What meeting, with whom, when.
+    pub title: String,
+    /// While preparing: what it reads now; when failed: why.
+    pub activity: String,
+    pub sections: Vec<MeetingBriefSection>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MeetingBriefSection {
+    pub heading: String,
+    /// Markdown.
+    pub body: String,
+}
+
+/// One thing to record after the meeting; nothing is written before the person applies it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MeetingProposal {
+    pub id: usize,
+    /// The profile's kind ("Notiz", "Aufgabe" …).
+    pub kind: String,
+    pub title: String,
+    /// Markdown: what would be written.
+    pub body: String,
+    /// open | applying | done | dismissed | failed
+    pub state: String,
+    /// When done: a link to what was made; when failed: why.
+    pub result: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

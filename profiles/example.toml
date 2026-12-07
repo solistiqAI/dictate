@@ -33,3 +33,19 @@ The person works at Example GmbH. Sources: the CRM (mcp__crm), the wiki (mcp__no
 allowed_tools = ["mcp__crm", "mcp__notion", "Read", "Grep", "Glob", "WebSearch", "WebFetch", "ToolSearch"]
 # Loaded before the meeting starts, so the first lookup is quicker.
 warmup_tools = ["mcp__crm__search", "mcp__notion__notion-search"]
+# What the panel calls the Souffleur ("" = "Souffleur").
+name = "Prompter"
+# A briefing before the meeting ("Vorbereiten", or by itself at the start): one agent run with
+# `prepare_model` and the tools above. It answers "# <title>", then "## <section>" blocks.
+prepare_prompt = """
+Find the meeting in the calendar and what the CRM and the wiki know about the people in it.
+Sections: At a glance, Last conversations, Open points, Questions for today.
+"""
+# After the meeting: what to propose for recording; each kind names the one tool that writes it,
+# and nothing is written before the person clicks "Übernehmen".
+follow_up_prompt = """
+Propose a note on the account and a task for every promise we made, with owner and date.
+"""
+[souffleur.follow_up_tools]
+Note = "mcp__crm__log_interaction"
+Task = "mcp__crm__create_task"

@@ -110,6 +110,10 @@ pub struct Config {
     /// The Claude model the Souffleur's agent runs on ("sonnet", "haiku", "opus" or a full id).
     #[serde(default = "default_meeting_model")]
     pub meeting_model: String,
+    /// The Claude model of the Souffleur's preparation before a meeting (the profile's
+    /// `prepare_prompt`): one run, so a stronger one than the meeting's.
+    #[serde(default = "default_prepare_model")]
+    pub prepare_model: String,
     /// Extra instructions for the agent, appended to `src/meeting-prompt.txt`.
     #[serde(default)]
     pub meeting_instructions: String,
@@ -178,6 +182,10 @@ impl Dictionary {
 
 fn default_meeting_model() -> String {
     "sonnet".into()
+}
+
+fn default_prepare_model() -> String {
+    "opus".into()
 }
 
 fn default_read_key() -> String {
@@ -315,6 +323,7 @@ impl Default for Config {
             meeting_microphone: String::new(),
             meeting_system_audio: true,
             meeting_model: default_meeting_model(),
+            prepare_model: default_prepare_model(),
             meeting_instructions: String::new(),
             meeting_folder: String::new(),
             dictionary: Dictionary::default(),
