@@ -96,6 +96,10 @@ pub struct Souffleur {
     pub folder: String,
     /// What the panel calls the Souffleur ("" = "Souffleur").
     pub name: String,
+    /// Words the recognition knows only in meetings (the terms of sales calls, say), on top of
+    /// the person's dictionary and the profile's. Dictation stays with the shorter list: every
+    /// boosted word is also a chance of hearing it where it was not said.
+    pub dictionary: Vec<String>,
     /// The preparation before a meeting: the instructions of a separate agent run (stronger model,
     /// same tools) that writes a briefing, `# title` and `## section` blocks. Empty = none.
     pub prepare_prompt: String,
@@ -411,6 +415,9 @@ pub fn describe_from(profile: &Profile, from: &str) -> String {
     if !souffleur.name.is_empty() {
         out += &format!("souffleur name: {}\n", souffleur.name);
     }
+    if !souffleur.dictionary.is_empty() {
+        out += &format!("souffleur words: {}\n", souffleur.dictionary.len());
+    }
     if !souffleur.prepare_prompt.trim().is_empty() {
         out += "souffleur preparation: yes\n";
     }
@@ -440,6 +447,7 @@ mod tests {
         assert!(profile.web_origins.is_empty());
         assert!(profile.souffleur.context.is_empty());
         assert!(profile.souffleur.name.is_empty());
+        assert!(profile.souffleur.dictionary.is_empty());
         assert!(profile.souffleur.prepare_prompt.is_empty());
         assert!(profile.souffleur.follow_up_prompt.is_empty());
         assert!(profile.souffleur.follow_up_tools.is_empty());
@@ -474,6 +482,12 @@ mod tests {
                 .contains(&"mcp__crm".to_string())
         );
         assert_eq!(example.souffleur.name, "Prompter");
+        assert!(
+            example
+                .souffleur
+                .dictionary
+                .contains(&"Proof of Concept".to_string())
+        );
         assert!(!example.souffleur.prepare_prompt.is_empty());
         assert_eq!(
             example

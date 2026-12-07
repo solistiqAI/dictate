@@ -26,6 +26,8 @@ agent = "claude"
 [souffleur]
 # The folder the meeting agent works in (its CLAUDE.md, what it may read).
 folder = "~/work"
+# Words recognised only in meetings, on top of the dictionary above (dictation keeps the short list).
+dictionary = ["Proof of Concept", "Meldebestand"]
 context = """
 The person works at Example GmbH. Sources: the CRM (mcp__crm), the wiki (mcp__notion), mail.
 """

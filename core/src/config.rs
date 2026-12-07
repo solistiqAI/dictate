@@ -371,6 +371,19 @@ impl Config {
         self.dictionary.words(&crate::profile::current().dictionary)
     }
 
+    /// The dictionary in a meeting: [`Self::vocabulary`] plus the profile's meeting words
+    /// (`[souffleur] dictionary`), each word once.
+    pub fn meeting_vocabulary(&self) -> Vec<String> {
+        let mut words = self.vocabulary();
+        for word in &crate::profile::current().souffleur.dictionary {
+            let word = word.trim();
+            if !word.is_empty() && !words.iter().any(|w| w.eq_ignore_ascii_case(word)) {
+                words.push(word.to_string());
+            }
+        }
+        words
+    }
+
     /// Replaces the whole dictionary (the page sends it like that).
     pub fn set_vocabulary(&mut self, words: &[String]) {
         self.dictionary = Dictionary::from_words(words, &crate::profile::current().dictionary);

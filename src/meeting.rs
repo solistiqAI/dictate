@@ -1516,11 +1516,12 @@ fn run(
     }
     let mut asr = Asr::load(&model_dir)?;
     asr.set_language(&config.language);
+    let vocabulary = config.meeting_vocabulary();
     asr.set_boost(
-        &config.vocabulary(),
+        &vocabulary,
         config.boost_vocabulary.then_some(config.boost_weight),
     );
-    let corrector = Corrector::load(&setup.replacements, &config.vocabulary());
+    let corrector = Corrector::load(&setup.replacements, &vocabulary);
 
     let replay = setup.replay.is_some();
     let mut system = None;
