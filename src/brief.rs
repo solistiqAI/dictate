@@ -439,6 +439,7 @@ fn run_agent(
                     }
                 }
                 Some("result") => {
+                    eprintln!("souffleur agent: {}", meeting::usage(&event));
                     result = Some(Run {
                         text: event["result"].as_str().unwrap_or_default().to_string(),
                         failed: event["is_error"].as_bool().unwrap_or(false)

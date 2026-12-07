@@ -1253,6 +1253,21 @@ fn draft(shared: &Shared, delta: &str) {
     }
 }
 
+/// A result event's tokens and cost for the log: "in 1200 + cache 30000 read / 0 written, out 80,
+/// $0.0123" (Claude Code reports the cost of the whole session so far in a long-running one).
+pub(crate) fn usage(event: &Value) -> String {
+    let u = &event["usage"];
+    let n = |key: &str| u[key].as_u64().unwrap_or_default();
+    format!(
+        "in {} + cache {} read / {} written, out {}, ${:.4}",
+        n("input_tokens"),
+        n("cache_read_input_tokens"),
+        n("cache_creation_input_tokens"),
+        n("output_tokens"),
+        event["total_cost_usd"].as_f64().unwrap_or_default()
+    )
+}
+
 fn finish_turn(shared: &Shared, event: &Value) {
     let turn = shared.turns.lock().unwrap().pop_front();
     let shown = std::mem::take(&mut shared.draft.lock().unwrap().ids);
@@ -1261,9 +1276,10 @@ fn finish_turn(shared: &Shared, event: &Value) {
     let failed = event["is_error"].as_bool().unwrap_or(false)
         || event["subtype"].as_str().is_some_and(|s| s != "success");
     eprintln!(
-        "souffleur agent: turn {:.1} s, {}",
+        "souffleur agent: turn {:.1} s, {}, {}",
         event["duration_ms"].as_f64().unwrap_or_default() / 1000.0,
-        if failed { "failed" } else { "ok" }
+        if failed { "failed" } else { "ok" },
+        usage(event)
     );
     let at = now();
     let mut ids = shown.into_iter();
