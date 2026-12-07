@@ -101,6 +101,7 @@
 				"lang": "en",
 				"report_target": "example-org/dictate#7",
 				"profile": "Example",
+				"souffleur": "",
 				"platform": "linux",
 				"no_tray": true
 			}

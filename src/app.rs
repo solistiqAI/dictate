@@ -1367,6 +1367,7 @@ fn page_state(
             .report_target()
             .map(|target| target.to_string()),
         profile: crate::profile::current().name.clone(),
+        souffleur: crate::profile::current().souffleur.name.clone(),
         platform: protocol::platform().into(),
         no_tray,
     }

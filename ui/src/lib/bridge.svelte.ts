@@ -48,6 +48,7 @@ function receive(event: Event) {
 		app.state = event.state;
 		i18n.lang = event.state.lang;
 		i18n.platform = event.state.platform;
+		i18n.souffleur = event.state.souffleur;
 		document.documentElement.lang = event.state.lang;
 	}
 	if (event.type === 'show') {
@@ -56,7 +57,7 @@ function receive(event: Event) {
 	}
 	if (isMeetingEvent(event)) {
 		app.meeting = applyMeeting(app.meeting, event);
-		i18n.souffleur = app.meeting?.name ?? '';
+		if (app.meeting?.name) i18n.souffleur = app.meeting.name;
 	}
 	if (event.type === 'note') {
 		app.note = event.text;

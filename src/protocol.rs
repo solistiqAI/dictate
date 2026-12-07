@@ -279,6 +279,9 @@ pub struct PageState {
     /// The profile's name beside the wordmark ("dictate / SOLISTIQ"); empty = none.
     #[serde(default)]
     pub profile: String,
+    /// What the profile calls the Souffleur ("Prompter"); empty = "Souffleur".
+    #[serde(default)]
+    pub souffleur: String,
     /// The OS the app runs on ([`platform`]): the page names keys and system settings after it.
     pub platform: String,
     /// Linux without a tray (`linux::Tray::Missing`): the window stands in for the menu and

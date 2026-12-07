@@ -199,6 +199,8 @@ export interface State {
 	report_target: string | null;
 	/** The profile's name beside the wordmark ("SOLISTIQ"); "" = none. */
 	profile: string;
+	/** What the profile calls the Souffleur ("Prompter"); "" = "Souffleur". */
+	souffleur: string;
 	/** The OS the app runs on: keys and system settings are named after it. */
 	platform: Platform;
 	/** Linux without a tray: the window stands in for the menu and closing it quits (banner). */

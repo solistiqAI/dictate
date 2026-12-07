@@ -107,6 +107,7 @@ function initialState(): State {
 		lang: 'de',
 		report_target: params.get('report') === 'none' ? null : 'example-org/dictate#7',
 		profile: params.get('report') === 'none' ? '' : 'Example',
+		souffleur: params.get('name') ?? '',
 		platform,
 		// Only the Linux app looks for a tray (linux::Tray); macOS and Windows always have one.
 		no_tray: platform === 'linux' && params.get('mock') === 'notray'
