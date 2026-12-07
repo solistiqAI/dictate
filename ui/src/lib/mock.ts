@@ -63,6 +63,7 @@ function initialState(): State {
 			model: mac ? 'parakeet-ultra-coreml' : 'parakeet-ultra',
 			language: 'auto',
 			ui_language: (['de', 'en'] as const).find((l) => l === params.get('lang')) ?? 'auto',
+			appearance: 'auto',
 			microphone: '',
 			sounds: 'leise',
 			pause_media: true,

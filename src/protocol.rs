@@ -28,7 +28,7 @@ pub enum Request {
         learn: Vec<PageCandidate>,
     },
     Config {
-        config: PageConfig,
+        config: Box<PageConfig>,
     },
     Words {
         words: Vec<String>,
@@ -310,6 +310,9 @@ pub struct PageConfig {
     pub language: String,
     /// Language of the window, menus and Souffleur ("auto", "de", "en").
     pub ui_language: String,
+    /// Light or dark windows ("auto" = like the system, "light", "dark").
+    #[serde(default)]
+    pub appearance: String,
     /// Chosen microphone name, "" = the Mac's default.
     pub microphone: String,
     pub sounds: String,
@@ -339,6 +342,7 @@ impl PageConfig {
             model: config.model.clone(),
             language: config.language.clone(),
             ui_language: config.ui_language.clone(),
+            appearance: config.appearance.clone(),
             microphone: config.microphone.clone(),
             sounds: config.sounds.clone(),
             pause_media: config.pause_media,
@@ -364,6 +368,11 @@ impl PageConfig {
             model: self.model.clone(),
             language: self.language.clone(),
             ui_language: self.ui_language.clone(),
+            appearance: if self.appearance.is_empty() {
+                base.appearance.clone()
+            } else {
+                self.appearance.clone()
+            },
             microphone: self.microphone.clone(),
             sounds: self.sounds.clone(),
             pause_media: self.pause_media,

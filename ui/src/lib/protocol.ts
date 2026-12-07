@@ -27,6 +27,8 @@ export interface Trigger {
 	correct?: boolean;
 }
 
+export type Appearance = 'auto' | 'light' | 'dark';
+
 export interface Config {
 	triggers: Trigger[];
 	model: string;
@@ -34,6 +36,8 @@ export interface Config {
 	language: string;
 	/** Language of the window, menus and Souffleur: "auto" (the system's), "de", "en". */
 	ui_language: 'auto' | 'de' | 'en';
+	/** Light or dark windows: "auto" (like the system), "light", "dark". */
+	appearance: Appearance;
 	/** Chosen microphone name, '' = the Mac's default. */
 	microphone: string;
 	sounds: Sounds;

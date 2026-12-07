@@ -40,6 +40,9 @@ pub struct Config {
     /// preferred language: German when it is German, else English), "de" or "en" (`text.rs`).
     #[serde(default = "default_language")]
     pub ui_language: String,
+    /// Light or dark windows: "auto" (like the system), "light" or "dark".
+    #[serde(default = "default_language")]
+    pub appearance: String,
     /// The microphone to record from (its name, `dictate mic` lists them); empty = the Mac's
     /// default input (System Settings → Sound). A chosen one that is not connected falls back
     /// to the default.
@@ -303,6 +306,7 @@ impl Default for Config {
             model: default_model(),
             language: default_language(),
             ui_language: default_language(),
+            appearance: default_language(),
             microphone: String::new(),
             learn_from_corrections: true,
             voice_commands: true,
