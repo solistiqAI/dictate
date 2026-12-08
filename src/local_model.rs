@@ -171,7 +171,8 @@ pub fn is_ollama(url: &str) -> bool {
 }
 
 /// A chat with the model, streamed: `messages` are `{role, content}` (the first the system
-/// prompt), `delta` hears the answer as it is written. Temperature 0, thinking off, at most
+/// prompt), `delta` hears the answer as it is written and ends it early by returning false (the
+/// text so far is the answer). Temperature 0, thinking off, at most
 /// `max_tokens`; killed after `timeout`.
 pub fn chat(
     config: &Config,
@@ -179,7 +180,7 @@ pub fn chat(
     messages: &[Value],
     max_tokens: u32,
     timeout: Duration,
-    delta: &mut dyn FnMut(&str),
+    delta: &mut dyn FnMut(&str) -> bool,
 ) -> Result<Reply> {
     let model = config.local_model.trim();
     let (url, body) = if ollama {
@@ -239,8 +240,13 @@ pub fn chat(
         match parse_chunk(&line) {
             Some(chunk) => {
                 if !chunk.text.is_empty() {
-                    delta(&chunk.text);
                     reply.text.push_str(&chunk.text);
+                    if !delta(&chunk.text) {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        reply.elapsed = started.elapsed();
+                        return Ok(reply);
+                    }
                 }
                 if let Some(error) = chunk.error {
                     other = error;
@@ -276,7 +282,9 @@ pub fn chat(
 pub fn ask(config: &Config, input: &str, max_tokens: u32, timeout: Duration) -> Result<String> {
     let ollama = is_ollama(&config.local_url);
     let messages = [json!({ "role": "user", "content": input })];
-    let reply = chat(config, ollama, &messages, max_tokens, timeout, &mut |_| {})?;
+    let reply = chat(config, ollama, &messages, max_tokens, timeout, &mut |_| {
+        true
+    })?;
     eprintln!(
         "local model: answered in {:.1} s ({} prompt tokens, {} out)",
         reply.elapsed.as_secs_f32(),

@@ -198,6 +198,7 @@ fn turn(config: &Config, ollama: bool, shared: &Shared, system: &str, chat: &mut
         }
     }
     messages.push(json!({"role": "user", "content": user}));
+    let mut written = String::new();
     let reply = crate::local_model::chat(
         config,
         ollama,
@@ -205,9 +206,16 @@ fn turn(config: &Config, ollama: bool, shared: &Shared, system: &str, chat: &mut
         if loading { 8 } else { MAX_TOKENS },
         TURN_TIMEOUT,
         &mut |delta| {
-            if !loading && !quiet {
-                draft(shared, delta);
+            written.push_str(delta);
+            if loading {
+                return true;
             }
+            if quiet {
+                // A card it may not show yet: stop it there, the next lines are waiting.
+                return !starts_a_card(&written);
+            }
+            draft(shared, delta);
+            true
         },
     );
     let reply = match reply {
@@ -267,6 +275,17 @@ fn turn(config: &Config, ollama: bool, shared: &Shared, system: &str, chat: &mut
     );
 }
 
+/// Whether an answer begins with a card (a heading other than the key facts, written far enough
+/// to tell).
+fn starts_a_card(text: &str) -> bool {
+    let first = text.trim_start();
+    let Some(line) = first.lines().next().filter(|_| first.contains('\n')) else {
+        return false;
+    };
+    let title = line.trim_start_matches('#').trim();
+    line.starts_with('#') && !title.is_empty() && !is_highlights(title)
+}
+
 /// What of the model's answer is shown: without cards when `quiet`, never a card whose title
 /// was shown before; the key facts always. "-" when nothing is left.
 fn keep(answer: &str, quiet: bool, titles: &[String]) -> String {
@@ -315,6 +334,15 @@ mod tests {
         assert!(quiet.starts_with(&format!("## {}", highlights_heading())));
         assert_eq!(keep("-", false, &[]), "-");
         assert_eq!(keep("## Preis\n- 2 Euro", true, &[]), "-");
+    }
+
+    #[test]
+    fn a_card_is_told_from_the_key_facts_once_its_title_is_written() {
+        assert!(!starts_a_card("## Einw"));
+        assert!(starts_a_card("## Einwand: Preis\n"));
+        assert!(!starts_a_card(&format!("## {}\n- a", highlights_heading())));
+        assert!(!starts_a_card("-"));
+        assert!(!starts_a_card("-\n"));
     }
 
     #[test]
