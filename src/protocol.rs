@@ -202,6 +202,10 @@ pub struct MeetingBrief {
     /// While preparing: what it reads now; when failed: why.
     pub activity: String,
     pub sections: Vec<MeetingBriefSection>,
+    /// For a meeting on the local model: what it gets as context (compact, written with the
+    /// briefing). Not for the page.
+    #[serde(skip)]
+    pub live: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

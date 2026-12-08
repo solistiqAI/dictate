@@ -35,6 +35,8 @@ use crate::protocol::{MeetingBrief, MeetingCard, MeetingLine, MeetingStatus};
 use crate::replace::Corrector;
 use crate::speakers::Speakers;
 
+mod local;
+
 const PROMPT: &str = include_str!("meeting-prompt.txt");
 /// After the meeting: "Das Wichtigste" once more, over the whole transcript.
 const FINAL_PROMPT: &str = include_str!("meeting-final-prompt.txt");
@@ -49,6 +51,8 @@ pub fn set_write_summary(on: bool) {
 }
 /// How long the final pass may take before the meeting's list stays as it was.
 const FINAL_TIMEOUT: Duration = Duration::from_secs(120);
+/// The same on the local model, which reads a whole transcript at a few hundred tokens a second.
+pub(crate) const LOCAL_FINAL_TIMEOUT: Duration = Duration::from_secs(300);
 /// The first message, before anyone speaks: load the tools a lookup needs most (the profile's
 /// `warmup_tools`; their schemas are deferred, fetching them costs a round trip in the first
 /// lookup otherwise), then find the meeting in the calendar, if a tool reads one: who is in it
@@ -1061,12 +1065,59 @@ pub fn prompt(config: &Config) -> String {
     prompt
 }
 
-struct Agent {
+/// The meeting's agent: Claude Code with the profile's tools, or the local model without any.
+enum Agent {
+    Claude(ClaudeAgent),
+    Local(local::LocalAgent),
+}
+
+impl Agent {
+    fn send(&mut self, text: &str) -> Result<()> {
+        match self {
+            Agent::Claude(agent) => agent.send(text),
+            Agent::Local(agent) => agent.send(text),
+        }
+    }
+
+    /// The briefing, ready while the meeting runs: Claude gets it as a message, the local model
+    /// a new context.
+    fn brief(&mut self, brief: &MeetingBrief) -> Result<()> {
+        match self {
+            Agent::Claude(agent) => agent.send(&brief_message(&brief::markdown(brief))),
+            Agent::Local(agent) => agent.turn(&local_start(), Some(live_context(brief))),
+        }
+    }
+}
+
+/// What the local model knows of a briefing: the live context the preparation wrote for it, else
+/// the briefing itself.
+fn live_context(brief: &MeetingBrief) -> String {
+    if brief.live.trim().is_empty() {
+        brief::markdown(brief)
+    } else {
+        brief.live.trim().to_string()
+    }
+}
+
+/// The local model's first message: it only loads the prompt.
+fn local_start() -> String {
+    format!(
+        "{} {}. {}",
+        crate::text::pick(
+            "Das Meeting beginnt gleich, jetzt ist",
+            "The meeting starts now, it is"
+        ),
+        when(now()),
+        crate::text::pick("Antworte nur mit -", "Answer only with -")
+    )
+}
+
+struct ClaudeAgent {
     child: Child,
     input: ChildStdin,
 }
 
-impl Agent {
+impl ClaudeAgent {
     /// A new agent, or with `session` the one of the meeting before ("Fortsetzen").
     fn start(config: &Config, shared: Arc<Shared>, session: Option<&str>) -> Result<Self> {
         let binary = claude_binary().ok_or_else(|| {
@@ -1090,8 +1141,7 @@ impl Agent {
                 "stream-json",
             ])
             .args(["--verbose", "--include-partial-messages"])
-            .args(["--model", &config.model_name(&config.meeting_model)])
-            .envs(config.model_env(&config.meeting_model))
+            .args(["--model", config.claude_model()])
             .args(["--permission-mode", "dontAsk"])
             .args(["--append-system-prompt", &prompt(config)])
             // Only the built-in tools it may use: the others' descriptions were a third of the
@@ -1141,7 +1191,7 @@ impl Agent {
             config.meeting_model,
             agent_folder(config).display()
         );
-        Ok(Agent { child, input })
+        Ok(ClaudeAgent { child, input })
     }
 
     fn send(&mut self, text: &str) -> Result<()> {
@@ -1152,7 +1202,7 @@ impl Agent {
     }
 }
 
-impl Drop for Agent {
+impl Drop for ClaudeAgent {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -1571,39 +1621,59 @@ fn run(
     // The agent first: it takes a few seconds to connect its tools, the audio is quick. Going
     // on, it is the agent of before, which knows the meeting so far.
     let session = shared.session.lock().unwrap().clone();
-    let mut agent = match Agent::start(&config, shared.clone(), session.as_deref()) {
-        Ok(mut agent) => {
-            if session.is_none() {
-                let tools = crate::profile::current().souffleur.warmup_tools.clone();
-                let ready = {
-                    let mut slot = setup.brief.lock().unwrap();
-                    let ready = slot.ready().cloned();
-                    if ready.is_some() {
-                        slot.given = true;
-                    }
-                    ready
-                };
-                shared.turns.lock().unwrap().push_back(Turn::Warmup);
-                match ready {
-                    Some(b) => {
-                        shared.transcript.lock().unwrap().brief(&b);
-                        agent.send(&warmup_with_brief(
-                            &tools,
-                            &when(now()),
-                            &brief::markdown(&b),
-                        ))?;
-                    }
-                    None => agent.send(&warmup(&tools, &when(now())))?,
-                }
+    let mut agent = if config.local_meeting() {
+        // No Claude Code: the briefing's live context is all the local model knows.
+        let ready = {
+            let mut slot = setup.brief.lock().unwrap();
+            let ready = slot.ready().cloned();
+            if ready.is_some() {
+                slot.given = true;
             }
-            Some(agent)
+            ready
+        };
+        if let Some(b) = &ready {
+            shared.transcript.lock().unwrap().brief(b);
         }
-        Err(e) => {
-            shared.status(|s| {
-                s.agent = "problem".into();
-                s.problem = format!("{e:#}");
-            });
-            None
+        let agent =
+            local::LocalAgent::start(&config, shared.clone(), ready.as_ref().map(live_context));
+        shared.turns.lock().unwrap().push_back(Turn::Warmup);
+        agent.send(&local_start())?;
+        Some(Agent::Local(agent))
+    } else {
+        match ClaudeAgent::start(&config, shared.clone(), session.as_deref()) {
+            Ok(mut agent) => {
+                if session.is_none() {
+                    let tools = crate::profile::current().souffleur.warmup_tools.clone();
+                    let ready = {
+                        let mut slot = setup.brief.lock().unwrap();
+                        let ready = slot.ready().cloned();
+                        if ready.is_some() {
+                            slot.given = true;
+                        }
+                        ready
+                    };
+                    shared.turns.lock().unwrap().push_back(Turn::Warmup);
+                    match ready {
+                        Some(b) => {
+                            shared.transcript.lock().unwrap().brief(&b);
+                            agent.send(&warmup_with_brief(
+                                &tools,
+                                &when(now()),
+                                &brief::markdown(&b),
+                            ))?;
+                        }
+                        None => agent.send(&warmup(&tools, &when(now())))?,
+                    }
+                }
+                Some(Agent::Claude(agent))
+            }
+            Err(e) => {
+                shared.status(|s| {
+                    s.agent = "problem".into();
+                    s.problem = format!("{e:#}");
+                });
+                None
+            }
         }
     };
 
@@ -1758,7 +1828,7 @@ fn run(
             if let Some(b) = ready {
                 shared.transcript.lock().unwrap().brief(&b);
                 shared.turns.lock().unwrap().push_back(Turn::Brief);
-                agent.send(&brief_message(&brief::markdown(&b)))?;
+                agent.brief(&b)?;
             }
         }
 
@@ -2073,15 +2143,17 @@ fn final_highlights(
     Ok(final_list(&out))
 }
 
-/// One `claude -p` without tools on `input` (the final passes): its answer, at most
-/// FINAL_TIMEOUT.
+/// One `claude -p` without tools on `input` (the final passes), or the local model when the
+/// meeting ran on it: its answer, at most FINAL_TIMEOUT (LOCAL_FINAL_TIMEOUT locally).
 fn ask_without_tools(config: &Config, input: String) -> Result<String> {
+    if config.local_meeting() {
+        return crate::local_model::ask(config, &input, 1500, LOCAL_FINAL_TIMEOUT);
+    }
     let binary = claude_binary().context("Claude Code not found")?;
     let mut child = Command::new(&binary)
         .args(["-p", "--output-format", "text", "--no-session-persistence"])
         .args(["--tools", ""])
-        .args(["--model", &config.model_name(&config.meeting_model)])
-        .envs(config.model_env(&config.meeting_model))
+        .args(["--model", config.claude_model()])
         .current_dir(std::env::temp_dir())
         .env("PATH", agent_path())
         .env("MAX_THINKING_TOKENS", "0")

@@ -118,11 +118,12 @@ pub struct Config {
     #[serde(default = "default_prepare_model")]
     pub prepare_model: String,
     /// The model behind `meeting_model = "local"`: a model name the server knows
-    /// ("gpt-oss:120b"). Claude Code talks to it through `local_url`.
+    /// ("gemma4-12b-qat"); empty = the server's only one. The meeting talks to it directly, without
+    /// Claude Code or tools; the preparation before it runs on Claude and hands it the context.
     #[serde(default)]
     pub local_model: String,
-    /// Where the local model answers: a server with Anthropic's Messages API (Ollama, or a tunnel
-    /// to one).
+    /// Where the local model answers: Ollama, or a server with OpenAI's chat API (llama-server,
+    /// LM Studio, a tunnel to one).
     #[serde(default = "default_local_url")]
     pub local_url: String,
     /// Extra instructions for the agent, appended to `src/meeting-prompt.txt`.
@@ -211,37 +212,20 @@ fn default_local_url() -> String {
 pub const LOCAL: &str = "local";
 
 impl Config {
-    /// What Claude Code's `--model` gets for a model setting: the local model's name for
-    /// [`LOCAL`], else the setting itself ("sonnet", a full id).
-    pub fn model_name(&self, setting: &str) -> String {
-        if setting.trim() == LOCAL {
-            self.local_model.trim().to_string()
-        } else {
-            setting.trim().to_string()
-        }
+    /// Whether the meeting runs on the local model (`local_model` at `local_url`), without
+    /// Claude Code: then only the preparation (and applying a proposal) goes to Claude.
+    pub fn local_meeting(&self) -> bool {
+        self.meeting_model.trim() == LOCAL
     }
 
-    /// The environment that points Claude Code at the local server for [`LOCAL`]; nothing for
-    /// a Claude model.
-    pub fn model_env(&self, setting: &str) -> Vec<(&'static str, String)> {
-        if setting.trim() != LOCAL {
-            return Vec::new();
-        }
-        vec![
-            ("ANTHROPIC_BASE_URL", self.local_url.trim().to_string()),
-            ("ANTHROPIC_AUTH_TOKEN", "local".into()),
-            ("ANTHROPIC_API_KEY", String::new()),
-            ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1".into()),
-        ]
-    }
-
-    /// The model setting of the preparation: the local one when the meeting runs locally (then
-    /// nothing of the meeting goes to Claude), else `prepare_model`.
-    pub fn prepare_setting(&self) -> &str {
-        if self.meeting_model.trim() == LOCAL {
-            LOCAL
+    /// The Claude model of the meeting's Claude Code runs: `meeting_model`, or `prepare_model`
+    /// when the meeting runs locally (applying a proposal needs a tool, which the local model
+    /// does not get).
+    pub fn claude_model(&self) -> &str {
+        if self.local_meeting() {
+            self.prepare_model.trim()
         } else {
-            &self.prepare_model
+            self.meeting_model.trim()
         }
     }
 }
@@ -526,18 +510,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn local_points_claude_code_at_the_local_server() {
+    fn a_local_meeting_keeps_claude_for_the_tool_runs() {
         let mut config = Config::default();
-        assert_eq!(config.model_name(&config.meeting_model), "sonnet");
-        assert!(config.model_env(&config.meeting_model).is_empty());
-        assert_eq!(config.prepare_setting(), "opus");
+        assert!(!config.local_meeting());
+        assert_eq!(config.claude_model(), "sonnet");
         config.meeting_model = LOCAL.into();
         config.local_model = "gpt-oss:20b".into();
-        assert_eq!(config.model_name(&config.meeting_model), "gpt-oss:20b");
-        assert_eq!(config.prepare_setting(), LOCAL);
-        let env = config.model_env(config.prepare_setting());
-        assert!(env.contains(&("ANTHROPIC_BASE_URL", "http://localhost:11434".into())));
-        assert!(env.contains(&("ANTHROPIC_API_KEY", String::new())));
+        assert!(config.local_meeting());
+        assert_eq!(config.claude_model(), "opus");
     }
 
     #[test]

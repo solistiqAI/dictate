@@ -23,8 +23,15 @@ use crate::protocol::{MeetingBrief, MeetingBriefSection, MeetingProposal};
 const PREPARE_PROMPT: &str = include_str!("meeting-prepare-prompt.txt");
 const FOLLOW_UP_PROMPT: &str = include_str!("meeting-follow-up-prompt.txt");
 const APPLY_PROMPT: &str = include_str!("meeting-apply-prompt.txt");
+const LIVE_CONTEXT_PROMPT: &str = include_str!("meeting-live-context-prompt.txt");
+/// The line between the briefing and the live context for a meeting on the local model.
+const LIVE_MARKER: &str = "=== LIVE CONTEXT ===";
+/// The live context's size: with the local model's own prompt it stays under ~9k tokens.
+const LIVE_WORDS: usize = 3500;
 /// A preparation may read a few sources with a stronger model and thinking on.
 const PREPARE_TIMEOUT: Duration = Duration::from_secs(150);
+/// Writing the live context too takes a minute or two more.
+const PREPARE_LOCAL_TIMEOUT: Duration = Duration::from_secs(300);
 const FOLLOW_UP_TIMEOUT: Duration = Duration::from_secs(120);
 const APPLY_TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -114,11 +121,12 @@ pub fn prepare(config: &Config, meeting: Option<&str>, activity: &dyn Fn(&str)) 
         activity: why,
         ..MeetingBrief::default()
     };
-    let config = &match crate::local_model::resolve(config) {
-        Ok(config) => config,
-        Err(e) => return failed(format!("{e:#}")),
-    };
-    crate::local_model::warm_up(config);
+    // The preparation runs on Claude even for a meeting on the local model; meanwhile that one
+    // loads.
+    let local = config.local_meeting();
+    if local && let Ok(resolved) = crate::local_model::resolve(config) {
+        crate::local_model::warm_up(&resolved);
+    }
     let souffleur = crate::profile::current().souffleur.clone();
     let Some(binary) = meeting::claude_binary() else {
         return failed(
@@ -135,12 +143,15 @@ pub fn prepare(config: &Config, meeting: Option<&str>, activity: &dyn Fn(&str)) 
     system.push_str("\n\nWhat to prepare:\n");
     system.push_str(souffleur.prepare_prompt.trim());
     system.push('\n');
+    if local {
+        system.push_str("\n\n");
+        system.push_str(&live_context_prompt(&souffleur.live_context_prompt));
+    }
     let mut command = Command::new(&binary);
     command
         .args(["-p", "--output-format", "stream-json", "--verbose"])
         .args(["--no-session-persistence"])
-        .args(["--model", &config.model_name(config.prepare_setting())])
-        .envs(config.model_env(config.prepare_setting()))
+        .args(["--model", config.prepare_model.trim()])
         .args(["--permission-mode", "dontAsk"])
         .args(["--append-system-prompt", &system])
         .args(["--tools", &souffleur.builtin_tools()])
@@ -162,10 +173,15 @@ pub fn prepare(config: &Config, meeting: Option<&str>, activity: &dyn Fn(&str)) 
     let started = Instant::now();
     eprintln!(
         "souffleur: preparing with {} in {}",
-        config.model_name(config.prepare_setting()),
+        config.prepare_model.trim(),
         meeting::agent_folder(config).display()
     );
-    match run_agent(command, &input, PREPARE_TIMEOUT, &mut |name, input| {
+    let timeout = if local {
+        PREPARE_LOCAL_TIMEOUT
+    } else {
+        PREPARE_TIMEOUT
+    };
+    match run_agent(command, &input, timeout, &mut |name, input| {
         activity(&meeting::activity(name, input));
     }) {
         Ok(run) if !run.failed => {
@@ -173,8 +189,18 @@ pub fn prepare(config: &Config, meeting: Option<&str>, activity: &dyn Fn(&str)) 
                 "souffleur: prepared in {:.0} s",
                 started.elapsed().as_secs_f32()
             );
-            match parse_brief(&run.text) {
-                Some(brief) => brief,
+            let (text, live) = split_live(&run.text);
+            match parse_brief(text) {
+                Some(mut brief) => {
+                    if local {
+                        eprintln!(
+                            "souffleur: live context {} words",
+                            live.split_whitespace().count()
+                        );
+                    }
+                    brief.live = live.to_string();
+                    brief
+                }
                 None => failed(
                     crate::text::pick(
                         "Kein Termin zum Vorbereiten gefunden",
@@ -189,6 +215,29 @@ pub fn prepare(config: &Config, meeting: Option<&str>, activity: &dyn Fn(&str)) 
             eprintln!("souffleur: preparation: {e:#}");
             failed(short(&format!("{e:#}")))
         }
+    }
+}
+
+/// What the preparation writes for a meeting on the local model, after the briefing.
+fn live_context_prompt(profile: &str) -> String {
+    let mut prompt = LIVE_CONTEXT_PROMPT
+        .replace("{marker}", LIVE_MARKER)
+        .replace("{language}", crate::text::pick("German", "English"))
+        .replace("{words}", &LIVE_WORDS.to_string());
+    let profile = profile.trim();
+    if !profile.is_empty() {
+        prompt.push_str("\nWhat the live context must hold:\n");
+        prompt.push_str(profile);
+        prompt.push('\n');
+    }
+    prompt
+}
+
+/// The preparation's answer: the briefing, and the live context after its marker ("" without).
+fn split_live(text: &str) -> (&str, &str) {
+    match text.find(LIVE_MARKER) {
+        Some(at) => (&text[..at], text[at + LIVE_MARKER.len()..].trim()),
+        None => (text, ""),
     }
 }
 
@@ -221,6 +270,7 @@ pub fn parse_brief(text: &str) -> Option<MeetingBrief> {
         title,
         activity: String::new(),
         sections,
+        live: String::new(),
     })
 }
 
@@ -248,7 +298,6 @@ pub fn follow_up(
     if souffleur.follow_up_prompt.trim().is_empty() || souffleur.follow_up_tools.is_empty() {
         return Ok(Vec::new());
     }
-    let binary = meeting::claude_binary().context("Claude Code not found")?;
     let kinds: Vec<&str> = souffleur
         .follow_up_tools
         .keys()
@@ -281,15 +330,19 @@ pub fn follow_up(
             input.push_str(&format!("- {l}\n"));
         }
     }
-    let mut command = Command::new(&binary);
-    command
-        .args(["-p", "--output-format", "text", "--no-session-persistence"])
-        .args(["--tools", ""])
-        .args(["--model", &config.model_name(&config.meeting_model)])
-        .envs(config.model_env(&config.meeting_model))
-        .current_dir(std::env::temp_dir())
-        .env("MAX_THINKING_TOKENS", "0");
-    let out = run_text(command, &input, FOLLOW_UP_TIMEOUT)?;
+    let out = if config.local_meeting() {
+        crate::local_model::ask(config, &input, 2500, meeting::LOCAL_FINAL_TIMEOUT)?
+    } else {
+        let binary = meeting::claude_binary().context("Claude Code not found")?;
+        let mut command = Command::new(&binary);
+        command
+            .args(["-p", "--output-format", "text", "--no-session-persistence"])
+            .args(["--tools", ""])
+            .args(["--model", config.claude_model()])
+            .current_dir(std::env::temp_dir())
+            .env("MAX_THINKING_TOKENS", "0");
+        run_text(command, &input, FOLLOW_UP_TIMEOUT)?
+    };
     Ok(parse_proposals(&out, &kinds))
 }
 
@@ -328,15 +381,14 @@ pub fn parse_proposals(answer: &str, kinds: &[&str]) -> Vec<Proposal> {
 /// Applies one proposal: a short run that may use only `tool` (and ToolSearch to load it).
 /// The link to what it made, or "" when it gave none.
 pub fn apply(config: &Config, tool: &str, proposal: &Proposal) -> Result<String> {
-    let config = &crate::local_model::resolve(config)?;
     let binary = meeting::claude_binary().context("Claude Code not found")?;
     let system = APPLY_PROMPT.replace("{tool}", tool);
     let mut command = Command::new(&binary);
     command
         .args(["-p", "--output-format", "stream-json", "--verbose"])
         .args(["--no-session-persistence"])
-        .args(["--model", &config.model_name(&config.meeting_model)])
-        .envs(config.model_env(&config.meeting_model))
+        // Claude also after a local meeting: the local model gets no tools.
+        .args(["--model", config.claude_model()])
         .args(["--permission-mode", "dontAsk"])
         .args(["--append-system-prompt", &system])
         .args(["--tools", "ToolSearch"])
@@ -579,6 +631,22 @@ mod tests {
         assert_eq!(found[1].instructions, "Log it on Example GmbH");
         assert!(parse_proposals("[]", &["Note"]).is_empty());
         assert!(parse_proposals("nothing", &["Note"]).is_empty());
+    }
+
+    #[test]
+    fn the_live_context_follows_the_briefing() {
+        let answer = format!(
+            "# Kennenlernen · Example GmbH\n## Auf einen Blick\n- Großhandel\n\n{LIVE_MARKER}\nTermin mit Anna Beispiel (Example GmbH).\n- ERP: Example ERP"
+        );
+        let (text, live) = split_live(&answer);
+        let brief = parse_brief(text).unwrap();
+        assert_eq!(brief.sections.len(), 1);
+        assert!(!brief.sections[0].body.contains("Anna"));
+        assert!(live.starts_with("Termin mit Anna"));
+        assert_eq!(split_live("# T\n## A\n- b").1, "");
+        let prompt = live_context_prompt("Die Einwände, je eine Zeile.");
+        assert!(prompt.contains(LIVE_MARKER) && prompt.ends_with("Die Einwände, je eine Zeile.\n"));
+        assert!(!prompt.contains('{'));
     }
 
     #[test]

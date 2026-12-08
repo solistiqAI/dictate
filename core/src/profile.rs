@@ -103,6 +103,10 @@ pub struct Souffleur {
     /// The preparation before a meeting: the instructions of a separate agent run (stronger model,
     /// same tools) that writes a briefing, `# title` and `## section` blocks. Empty = none.
     pub prepare_prompt: String,
+    /// For a meeting on the local model (`meeting_model = "local"`), the preparation also writes
+    /// the context the model gets, since it has no tools: what that must hold besides the
+    /// briefing's facts (the answers to common objections, say). Empty = the facts only.
+    pub live_context_prompt: String,
     /// After a meeting: what the agent may propose to record (a note, a task, a mail draft).
     /// Empty = no proposals.
     pub follow_up_prompt: String,
@@ -449,6 +453,7 @@ mod tests {
         assert!(profile.souffleur.name.is_empty());
         assert!(profile.souffleur.dictionary.is_empty());
         assert!(profile.souffleur.prepare_prompt.is_empty());
+        assert!(profile.souffleur.live_context_prompt.is_empty());
         assert!(profile.souffleur.follow_up_prompt.is_empty());
         assert!(profile.souffleur.follow_up_tools.is_empty());
         assert!(profile.talk.plugin().is_none());

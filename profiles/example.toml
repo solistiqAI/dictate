@@ -43,6 +43,11 @@ prepare_prompt = """
 Find the meeting in the calendar and what the CRM and the wiki know about the people in it.
 Sections: At a glance, Last conversations, Open points, Questions for today.
 """
+# With `meeting_model = "local"` the meeting runs on a local model without tools; the preparation
+# then also writes what that model gets to know. Besides the briefing's facts, it holds this:
+live_context_prompt = """
+The questions for today, word for word.
+"""
 # After the meeting: what to propose for recording; each kind names the one tool that writes it,
 # and nothing is written before the person clicks "Übernehmen".
 follow_up_prompt = """

@@ -204,9 +204,9 @@ enum Command {
         /// Only the preparation (the profile's `prepare_prompt`): print the briefing and stop.
         #[arg(long)]
         prepare_only: bool,
-        /// With `--prepare-only`: the meeting to prepare ("first call with Example GmbH, Thursday
-        /// 10:00") instead of the one the calendar has now or next.
-        #[arg(long, requires = "prepare_only")]
+        /// The meeting to prepare ("first call with Example GmbH, Thursday 10:00") instead of the
+        /// one the calendar has now or next; also before a replay.
+        #[arg(long)]
         meeting: Option<String>,
         /// After the replay, apply every proposal as "Übernehmen" would (writes for real: only
         /// with a test account).
@@ -375,7 +375,7 @@ fn main() -> Result<()> {
         }) => match (command, file) {
             (Some(command), _) => saved_meetings(command),
             (None, _) if prepare_only => souffleur_prepare(model, meeting.as_deref()).map(|_| ()),
-            (None, Some(file)) => souffleur(&file, model, apply),
+            (None, Some(file)) => souffleur(&file, model, meeting.as_deref(), apply),
             (None, None) => {
                 bail!("dictate souffleur <recording.wav> | list | show [latest|N] (see --help)")
             }
@@ -656,6 +656,13 @@ fn souffleur_prepare(
     );
     if made.state == "ready" {
         println!("{}\n", brief::markdown(&made));
+        if !made.live.is_empty() {
+            println!(
+                "=== live context for the local model ({} words) ===\n{}\n",
+                made.live.split_whitespace().count(),
+                made.live
+            );
+        }
     } else {
         println!("{}\n", made.activity);
     }
@@ -663,10 +670,15 @@ fn souffleur_prepare(
 }
 
 /// `dictate souffleur <wav>`: see the subcommand.
-fn souffleur(file: &std::path::Path, model: Option<String>, apply: bool) -> Result<()> {
+fn souffleur(
+    file: &std::path::Path,
+    model: Option<String>,
+    meeting: Option<&str>,
+    apply: bool,
+) -> Result<()> {
     use std::sync::{Arc, Mutex};
     let slot: brief::BriefSlot = Default::default();
-    if let Some(made) = souffleur_prepare(None, None)? {
+    if let Some(made) = souffleur_prepare(None, meeting)? {
         slot.lock().unwrap().brief = Some(made);
     }
     let mut config = config::Config::load(&config::Config::path()).unwrap_or_default();
