@@ -334,10 +334,7 @@ pub fn apply(config: &Config, tool: &str, proposal: &Proposal) -> Result<String>
         .args(["--allowedTools", tool, "ToolSearch"])
         .current_dir(meeting::agent_folder(config))
         .env("MAX_THINKING_TOKENS", "0");
-    let input = format!(
-        "{}: {}\n\n{}",
-        proposal.view.kind, proposal.view.title, proposal.instructions
-    );
+    let input = apply_input(proposal);
     let mut used = false;
     let run = run_agent(command, &input, APPLY_TIMEOUT, &mut |name, _| {
         used |= name == tool;
@@ -356,6 +353,19 @@ pub fn apply(config: &Config, tool: &str, proposal: &Proposal) -> Result<String>
         crate::text::pick("Das Werkzeug wurde nicht benutzt", "The tool was not used")
     );
     Ok(first_link(answer))
+}
+
+/// What the apply run gets: the proposal as the panel showed it (kind, title, body), which the
+/// person saw and accepted, then the instructions. The body goes along because instructions may
+/// point at it ("the summary above") and the values written must be the ones that were shown.
+fn apply_input(proposal: &Proposal) -> String {
+    let mut input = format!("{}: {}\n", proposal.view.kind, proposal.view.title);
+    let body = proposal.view.body.trim();
+    if !body.is_empty() {
+        input += &format!("\nWhat the person saw and accepted:\n{body}\n");
+    }
+    input += &format!("\nInstructions:\n{}", proposal.instructions.trim());
+    input
 }
 
 /// The first https link in a text (Markdown links included).
@@ -560,6 +570,20 @@ mod tests {
         assert_eq!(found[1].instructions, "Log it on Example GmbH");
         assert!(parse_proposals("[]", &["Note"]).is_empty());
         assert!(parse_proposals("nothing", &["Note"]).is_empty());
+    }
+
+    #[test]
+    fn the_apply_run_gets_what_the_person_accepted() {
+        let answer = "[{\"kind\": \"Note\", \"title\": \"Log the call\", \"body\": \"- Spoke about stock\\n- Anna sends the list\", \"instructions\": \"Log the summary above on Example GmbH\"}]";
+        let found = parse_proposals(answer, &["Note"]);
+        let input = apply_input(&found[0]);
+        assert_eq!(
+            input,
+            "Note: Log the call\n\nWhat the person saw and accepted:\n- Spoke about stock\n- Anna sends the list\n\nInstructions:\nLog the summary above on Example GmbH"
+        );
+        let mut bare = found[0].clone();
+        bare.view.body = String::new();
+        assert!(!apply_input(&bare).contains("accepted"));
     }
 
     #[test]
