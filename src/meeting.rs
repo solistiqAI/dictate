@@ -32,6 +32,15 @@ use crate::replace::Corrector;
 const PROMPT: &str = include_str!("meeting-prompt.txt");
 /// After the meeting: "Das Wichtigste" once more, over the whole transcript.
 const FINAL_PROMPT: &str = include_str!("meeting-final-prompt.txt");
+const SUMMARY_PROMPT: &str = include_str!("meeting-summary-prompt.txt");
+
+/// Whether the meeting that ends next writes minutes (`meeting_summary`): read when it ends, so a
+/// switch flipped during the meeting counts.
+static WRITE_SUMMARY: AtomicBool = AtomicBool::new(false);
+
+pub fn set_write_summary(on: bool) {
+    WRITE_SUMMARY.store(on, Ordering::SeqCst);
+}
 /// How long the final pass may take before the meeting's list stays as it was.
 const FINAL_TIMEOUT: Duration = Duration::from_secs(120);
 /// The first message, before anyone speaks: load the tools a lookup needs most (the profile's
@@ -119,6 +128,8 @@ pub enum Update {
     Brief(Option<MeetingBrief>),
     /// After the meeting: what the agent proposes to record (replaces any before).
     Proposals(Vec<brief::Proposal>),
+    /// After the meeting: its minutes (Markdown), also saved beside the transcript.
+    Summary(String),
     /// A proposal was applied (`ok`, the link) or failed (the reason).
     Applied {
         id: usize,
@@ -1744,6 +1755,22 @@ fn run(
             Ok(None) => eprintln!("souffleur: nothing to keep at the end"),
             Err(e) => eprintln!("souffleur: key facts at the end: {e:#}"),
         }
+        if WRITE_SUMMARY.load(Ordering::SeqCst) {
+            shared.status(|s| {
+                s.activity = crate::text::pick("Protokoll", "Minutes").into();
+            });
+            match summary(&config, &transcript) {
+                Ok(Some(text)) => {
+                    match save_summary(&path, &text) {
+                        Ok(saved) => eprintln!("souffleur: minutes in {}", saved.display()),
+                        Err(e) => eprintln!("souffleur: minutes not saved: {e:#}"),
+                    }
+                    sink(Update::Summary(text));
+                }
+                Ok(None) => eprintln!("souffleur: no minutes, nothing worth writing down"),
+                Err(e) => eprintln!("souffleur: minutes: {e:#}"),
+            }
+        }
         let souffleur = crate::profile::current().souffleur.clone();
         if !souffleur.follow_up_prompt.trim().is_empty() && !souffleur.follow_up_tools.is_empty() {
             shared.status(|s| {
@@ -1848,7 +1875,6 @@ fn final_highlights(
     transcript: &str,
     list: &[String],
 ) -> Result<Option<Vec<String>>> {
-    let binary = claude_binary().context("Claude Code not found")?;
     let language = crate::text::pick("German", "English");
     let mut input = FINAL_PROMPT
         .replace("{language}", language)
@@ -1862,6 +1888,14 @@ fn final_highlights(
             input.push_str(&format!("- {l}\n"));
         }
     }
+    let out = ask_without_tools(config, input)?;
+    Ok(final_list(&out))
+}
+
+/// One `claude -p` without tools on `input` (the final passes): its answer, at most
+/// FINAL_TIMEOUT.
+fn ask_without_tools(config: &Config, input: String) -> Result<String> {
+    let binary = claude_binary().context("Claude Code not found")?;
     let mut child = Command::new(&binary)
         .args(["-p", "--output-format", "text", "--no-session-persistence"])
         .args(["--tools", ""])
@@ -1902,7 +1936,54 @@ fn final_highlights(
         "claude: {}",
         out.lines().last().unwrap_or("failed")
     );
-    Ok(final_list(&out))
+    Ok(out)
+}
+
+/// The minutes of the meeting (`meeting-summary-prompt.txt`); None when it had nothing to keep.
+fn summary(config: &Config, transcript: &str) -> Result<Option<String>> {
+    let (title, topics, decisions, tasks, open) = crate::text::pick(
+        ("Protokoll", "Themen", "Entscheidungen", "Aufgaben", "Offen"),
+        ("Minutes", "Topics", "Decisions", "Tasks", "Open"),
+    );
+    let mut input = SUMMARY_PROMPT
+        .replace("{language}", crate::text::pick("German", "English"))
+        .replace("{title}", title)
+        .replace("{topics}", topics)
+        .replace("{decisions}", decisions)
+        .replace("{tasks}", tasks)
+        .replace("{open}", open);
+    input.push_str("\n<transcript>\n");
+    input.push_str(without_closing_highlights(transcript).trim());
+    input.push_str("\n</transcript>\n");
+    Ok(summary_text(&ask_without_tools(config, input)?))
+}
+
+/// The summary pass's answer, trimmed; None for "-" or nothing.
+fn summary_text(answer: &str) -> Option<String> {
+    let text = answer.trim();
+    (!text.is_empty() && text != "-").then(|| text.to_string())
+}
+
+/// Where a meeting's minutes go: `Protokolle/` beside its transcript, same name (the folder is
+/// not listed as meetings).
+pub fn summary_path(transcript: &Path) -> PathBuf {
+    let dir = transcript.parent().unwrap_or(Path::new("."));
+    dir.join(crate::text::pick("Protokolle", "Minutes"))
+        .join(transcript.file_name().unwrap_or_default())
+}
+
+fn save_summary(transcript: &Path, text: &str) -> Result<PathBuf> {
+    let path = summary_path(transcript);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let name = transcript
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    std::fs::write(&path, format!("# {name}\n\n{}\n", text.trim()))?;
+    Ok(path)
 }
 
 /// The final pass's answer: the list under the heading, `None` for "-" or no list.
@@ -2022,6 +2103,32 @@ fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minutes_go_beside_the_transcript_and_are_not_a_meeting() {
+        assert_eq!(summary_text("  -  "), None);
+        assert_eq!(summary_text(""), None);
+        assert_eq!(
+            summary_text("\n## Themen\n**Budget** war offen.\n").as_deref(),
+            Some("## Themen\n**Budget** war offen.")
+        );
+        let dir = std::env::temp_dir().join(format!("dictate-minutes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let transcript = dir.join("2026-12-08 1000.md");
+        std::fs::write(&transcript, "# Meeting\n\n**10:00 Ich:** Hallo.\n").unwrap();
+        let saved = save_summary(&transcript, "## Themen\n**Budget** war offen.").unwrap();
+        assert_eq!(saved, summary_path(&transcript));
+        assert_eq!(saved.file_name(), transcript.file_name());
+        let text = std::fs::read_to_string(&saved).unwrap();
+        assert!(text.starts_with("# 2026-12-08 1000\n\n## Themen"));
+        assert_eq!(saved_names(&dir), ["2026-12-08 1000"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn saved_names(dir: &Path) -> Vec<String> {
+        saved(dir).into_iter().map(|s| s.name).collect()
+    }
 
     #[test]
     fn tidying_a_transcript_touches_only_spoken_lines() {

@@ -118,6 +118,13 @@
 			onchange={(meeting_model) => setConfig(data.config, { meeting_model })}
 		/>
 	</Row>
+	<Row label={t('meeting.summary')} hint={t('meeting.summary.hint')}>
+		<Toggle
+			label={t('meeting.summary')}
+			checked={data.config.meeting_summary}
+			onchange={(v) => setConfig(data.config, { meeting_summary: v })}
+		/>
+	</Row>
 	<div class="instructions">
 		<label for="meeting-instructions">{t('meeting.instructions')}</label>
 		<div class="hint">{t('meeting.instructions.hint')}</div>

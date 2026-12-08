@@ -141,6 +141,10 @@ pub enum Event {
     MeetingBrief {
         brief: Option<MeetingBrief>,
     },
+    /// The minutes after the meeting (Markdown; "" = none).
+    MeetingSummary {
+        summary: String,
+    },
     /// A proposal after the meeting, new or changed (same id).
     MeetingProposal {
         proposal: MeetingProposal,
@@ -173,6 +177,9 @@ pub struct MeetingView {
     /// After the meeting: what the agent proposes to record.
     #[serde(default)]
     pub proposals: Vec<MeetingProposal>,
+    /// After the meeting: its minutes, when the setting asks for them (Markdown).
+    #[serde(default)]
+    pub summary: String,
 }
 
 /// The briefing: a separate agent run before or at the start of the meeting.
@@ -333,6 +340,9 @@ pub struct PageConfig {
     pub meeting_system_audio: bool,
     pub meeting_model: String,
     pub meeting_instructions: String,
+    /// Minutes after each meeting ("Protokoll"), local only.
+    #[serde(default)]
+    pub meeting_summary: bool,
 }
 
 impl PageConfig {
@@ -358,6 +368,7 @@ impl PageConfig {
             meeting_system_audio: config.meeting_system_audio,
             meeting_model: config.meeting_model.clone(),
             meeting_instructions: config.meeting_instructions.clone(),
+            meeting_summary: config.meeting_summary,
         }
     }
 
@@ -387,6 +398,7 @@ impl PageConfig {
             meeting_system_audio: self.meeting_system_audio,
             meeting_model: self.meeting_model.clone(),
             meeting_instructions: self.meeting_instructions.clone(),
+            meeting_summary: self.meeting_summary,
             ..base.clone()
         }
     }

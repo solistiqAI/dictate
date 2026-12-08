@@ -61,6 +61,8 @@ export interface Config {
 	meeting_model: string;
 	/** Extra instructions appended to the agent's prompt. */
 	meeting_instructions: string;
+	/** After each meeting, minutes ("Protokoll") beside the transcript, local only. */
+	meeting_summary: boolean;
 }
 
 export interface MeetingLine {
@@ -122,6 +124,8 @@ export interface Meeting {
 	brief: MeetingBrief | null;
 	/** After the meeting: what the agent proposes to record; nothing is written before "apply". */
 	proposals: MeetingProposal[];
+	/** After the meeting: its minutes in Markdown when the setting asks for them; '' = none. */
+	summary: string;
 }
 
 /** The preparation: written by a separate agent run before or at the start of the meeting. */
@@ -252,4 +256,5 @@ export type Event =
 	| { type: 'meeting_status'; status: MeetingStatus }
 	| { type: 'meeting_highlights'; highlights: string[] }
 	| { type: 'meeting_brief'; brief: MeetingBrief | null }
+	| { type: 'meeting_summary'; summary: string }
 	| { type: 'meeting_proposal'; proposal: MeetingProposal };

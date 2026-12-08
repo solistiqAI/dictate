@@ -31,7 +31,8 @@
 				"meeting_microphone": "",
 				"meeting_system_audio": true,
 				"meeting_model": "sonnet",
-				"meeting_instructions": ""
+				"meeting_instructions": "",
+				"meeting_summary": false
 			}
 		},
 		{ "type": "words", "words": ["SOLISTIQ", "Merge Request"] },
@@ -85,7 +86,8 @@
 					"meeting_microphone": "Jabra Evolve2 65",
 					"meeting_system_audio": false,
 					"meeting_model": "haiku",
-					"meeting_instructions": "Antworte auf Englisch."
+					"meeting_instructions": "Antworte auf Englisch.",
+					"meeting_summary": true
 				},
 				"words": [{ "word": "SOLISTIQ", "source": "default" }],
 				"replacements": [{ "heard": "deckläuen", "meant": "deployen" }],
@@ -150,7 +152,8 @@
 				"name": "",
 				"can_prepare": false,
 				"brief": null,
-				"proposals": []
+				"proposals": [],
+				"summary": ""
 			}
 		},
 		{ "type": "meeting_line", "line": { "id": 3, "who": "me", "at": 1793526500.0, "text": "Genau, und", "live": true } },
@@ -182,6 +185,10 @@
 				"activity": "",
 				"sections": [{ "heading": "Auf einen Blick", "body": "- Großhandel, **ERP: Example ERP**" }]
 			}
+		},
+		{
+			"type": "meeting_summary",
+			"summary": "## Themen\n**Budget** für 2027 besprochen.\n## Aufgaben\n- **Jana**: Zahlen schicken, bis **Fr**"
 		},
 		{
 			"type": "meeting_proposal",

@@ -6,8 +6,11 @@
 	import Highlights from './Highlights.svelte';
 	import Meter from './Meter.svelte';
 	import Proposals from './Proposals.svelte';
+	import Summary from './Summary.svelte';
+	import Toggle from '../components/Toggle.svelte';
+	import { setConfig } from '../lib/config.svelte.ts';
 	import Transcript from './Transcript.svelte';
-	import { send } from '../lib/bridge.svelte.ts';
+	import { app, send } from '../lib/bridge.svelte.ts';
 	import { t } from '../lib/i18n.svelte.ts';
 	import type { AgentPhase, Meeting } from '../lib/protocol.ts';
 	import { clock } from '../lib/now.svelte.ts';
@@ -68,6 +71,9 @@
 	const name = $derived(meeting?.name || 'Souffleur');
 	const brief = $derived(meeting?.brief ?? null);
 	const proposals = $derived(meeting?.proposals ?? []);
+	const summary = $derived(meeting?.summary ?? '');
+	// "Protokoll schreiben": the setting, switchable here before, during and after a meeting.
+	const config = $derived(app.state?.config ?? null);
 	// The briefing is open before the meeting and folds away once the first answer comes in
 	// (one click brings it back).
 	let showBrief = $state(true);
@@ -171,12 +177,25 @@
 			{/if}
 			{#if problem}<p class="hint err">{problem}</p>{/if}
 		{/if}
+		{#if config}
+			<label class="minutes" title={t('panel.summary.switch.title')}>
+				<span>{t('panel.summary.switch')}</span>
+				<Toggle
+					label={t('panel.summary.switch')}
+					checked={config.meeting_summary}
+					onchange={(v) => config && setConfig(config, { meeting_summary: v })}
+				/>
+			</label>
+		{/if}
 	</header>
 
 	<!-- Between header and question field; scrolls as a whole only when the window is too short. -->
 	<div class="body">
 		{#if brief}
 			<Brief {brief} bind:open={showBrief} />
+		{/if}
+		{#if !running && summary}
+			<Summary {summary} />
 		{/if}
 		{#if !running && proposals.length}
 			<Proposals {proposals} />
@@ -262,6 +281,15 @@
 </div>
 
 <style>
+	.minutes {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		padding: 4px 14px 8px;
+		font-size: 12px;
+		color: var(--muted);
+	}
 	/* Header and question field stay put; only what is between them scrolls. */
 	.panel {
 		display: flex;

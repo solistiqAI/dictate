@@ -3,7 +3,14 @@
 // canned answers for typed questions. ?mock=meeting starts with a meeting under way.
 
 import type { Event, Meeting, MeetingBrief, MeetingCard, MeetingLine, MeetingProposal, MeetingStatus } from './protocol.ts';
-import { SALES_BRIEF, SALES_PREPARING, SALES_PROPOSALS, SALES_SCRIPT } from './mock-sales.ts';
+import { SALES_BRIEF, SALES_PREPARING, SALES_PROPOSALS, SALES_SCRIPT, SALES_SUMMARY } from './mock-sales.ts';
+
+/** The minutes of the plain mock meeting (all invented). */
+const SUMMARY =
+	'## Themen\n**Pilot Nordlicht**: läuft seit 12.10., Go-live am 1.12. bleibt.\n' +
+	'## Entscheidungen\n- Datenexport wöchentlich statt täglich\n' +
+	'## Aufgaben\n- **Jana**: Ansprechpartner bei Nordlicht klären, bis **Fr**\n' +
+	'## Offen\n- Wer übernimmt die Schulung im Januar?';
 
 type Who = MeetingLine['who'];
 // `highlights`: "Das Wichtigste" after this answer (the whole list, it replaces the last).
@@ -89,7 +96,11 @@ function fallback(question: string): Answer {
 	};
 }
 
-export function createMeeting(receive: (event: Event) => void, systemOn: () => boolean) {
+export function createMeeting(
+	receive: (event: Event) => void,
+	systemOn: () => boolean,
+	minutesOn: () => boolean = () => false
+) {
 	const params = new URLSearchParams(location.search);
 	const forced = params.get('system') as MeetingStatus['system_audio'] | null;
 	// ?mock=sales: a sales call with a briefing before, objection cards during and proposals after.
@@ -126,7 +137,8 @@ export function createMeeting(receive: (event: Event) => void, systemOn: () => b
 		name: params.get('name') ?? '',
 		can_prepare: sales,
 		brief: null,
-		proposals: []
+		proposals: [],
+		summary: ''
 	};
 	let speaking: Who | null = null;
 	let nextLine = 0;
@@ -264,7 +276,8 @@ export function createMeeting(receive: (event: Event) => void, systemOn: () => b
 			name: meeting.name,
 			can_prepare: meeting.can_prepare,
 			brief: null,
-			proposals: []
+			proposals: [],
+			summary: ''
 		};
 		nextLine = meeting.lines.length;
 		nextCard = meeting.cards.length;
@@ -293,7 +306,8 @@ export function createMeeting(receive: (event: Event) => void, systemOn: () => b
 				can_prepare: meeting.can_prepare,
 				// A briefing made before the meeting stays; in the sales script one starts with it.
 				brief: meeting.brief?.state === 'ready' ? meeting.brief : null,
-				proposals: []
+				proposals: [],
+				summary: ''
 			};
 			nextLine = 0;
 			nextCard = 0;
@@ -320,6 +334,7 @@ export function createMeeting(receive: (event: Event) => void, systemOn: () => b
 				meeting.cards = meeting.cards.filter((c) => !c.pending);
 				meeting.status = idle();
 				if (sales) meeting.proposals = structuredClone(SALES_PROPOSALS);
+				meeting.summary = minutesOn() ? (sales ? SALES_SUMMARY : SUMMARY) : '';
 				snapshot();
 			});
 		},

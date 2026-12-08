@@ -120,6 +120,10 @@ pub struct Config {
     /// Extra instructions for the agent, appended to `src/meeting-prompt.txt`.
     #[serde(default)]
     pub meeting_instructions: String,
+    /// After a meeting, write minutes ("Protokoll") beside the transcript, for the person to
+    /// copy and share. Off when another tool already records the meeting.
+    #[serde(default)]
+    pub meeting_summary: bool,
     /// The folder the agent works in (its CLAUDE.md/AGENTS.md, the repos it can read); empty =
     /// the profile's folder when it exists, else the home folder.
     #[serde(default)]
@@ -329,6 +333,7 @@ impl Default for Config {
             meeting_model: default_meeting_model(),
             prepare_model: default_prepare_model(),
             meeting_instructions: String::new(),
+            meeting_summary: false,
             meeting_folder: String::new(),
             dictionary: Dictionary::default(),
             triggers: default_triggers(),

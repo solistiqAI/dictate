@@ -34,6 +34,7 @@ test('same id replaces, new id appends, nothing before the snapshot', () => {
 		can_prepare: false,
 		brief: null,
 		proposals: [],
+		summary: '',
 		status: {
 			agent: 'listening',
 			activity: '',
@@ -64,6 +65,7 @@ test('empty line and empty finished card are removed', () => {
 		can_prepare: false,
 		brief: null,
 		proposals: [],
+		summary: '',
 		status: {
 			agent: 'listening',
 			activity: '',

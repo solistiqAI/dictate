@@ -78,7 +78,8 @@ function initialState(): State {
 			meeting_microphone: '',
 			meeting_system_audio: true,
 			meeting_model: 'sonnet',
-			meeting_instructions: ''
+			meeting_instructions: '',
+			meeting_summary: false
 		},
 		words: [
 			...DEFAULT_WORDS.map((word) => ({ word, source: 'default' as const })),
@@ -178,7 +179,11 @@ export function createMock(receive: (event: Event) => void): (request: Request) 
 		});
 	const note = (key: Key, params?: Record<string, string | number>) => receive({ type: 'note', text: say(key, params) });
 	const later = (ms: number, fn: () => void) => setTimeout(fn, ms);
-	const meeting = createMeeting(receive, () => state.config.meeting_system_audio);
+	const meeting = createMeeting(
+		receive,
+		() => state.config.meeting_system_audio,
+		() => state.config.meeting_summary
+	);
 
 	return (request) => {
 		switch (request.type) {

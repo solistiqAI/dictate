@@ -21,7 +21,8 @@ const REQUESTS: Record<Request['type'], true> = {
 const EVENTS: Record<Event['type'], true> = {
 	state: true, candidates: true, tried: true, captured: true, mic_level: true, note: true, show: true,
 	meeting: true, meeting_line: true, meeting_card: true, meeting_status: true,
-	meeting_highlights: true, meeting_brief: true, meeting_proposal: true
+	meeting_highlights: true, meeting_brief: true, meeting_proposal: true,
+	meeting_summary: true
 };
 
 test('every message type has a sample', () => {

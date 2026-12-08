@@ -734,6 +734,7 @@ fn souffleur(file: &std::path::Path, model: Option<String>, apply: bool) -> Resu
             let _ = done_tx.send(());
         }
     });
+    meeting::set_write_summary(config.meeting_summary);
     let _handle = meeting::start(
         meeting::Setup {
             config,

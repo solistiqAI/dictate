@@ -408,6 +408,10 @@ pub fn run(settings: Settings) -> Result<()> {
                         view.brief = brief.clone();
                         Some(PageEvent::MeetingBrief { brief })
                     }
+                    meeting::Update::Summary(summary) => {
+                        view.summary = summary.clone();
+                        Some(PageEvent::MeetingSummary { summary })
+                    }
                     meeting::Update::Proposals(list) => {
                         view.proposals = list.iter().map(|p| p.view.clone()).collect();
                         proposals = list;
@@ -837,6 +841,7 @@ pub fn run(settings: Settings) -> Result<()> {
                             note(&format!("{e:#}"));
                         }
                         apply(page.apply(&config), &mut config);
+                        meeting::set_write_summary(config.meeting_summary);
                         let lang = text::Lang::resolve(
                             &config.ui_language,
                             &platform::preferred_languages(),
@@ -1092,6 +1097,7 @@ pub fn run(settings: Settings) -> Result<()> {
                     // New proposals come at the new end.
                     proposals.clear();
                     view.proposals.clear();
+                    view.summary.clear();
                     // What it had stays in the panel; the clock keeps the first start.
                     view.running = true;
                     view.resumable = false;
@@ -1246,6 +1252,7 @@ fn start_meeting(
     resume: Option<meeting::Resume>,
     brief: crate::brief::BriefSlot,
 ) -> meeting::Handle {
+    meeting::set_write_summary(config.meeting_summary);
     meeting::start(
         meeting::Setup {
             config: config.clone(),

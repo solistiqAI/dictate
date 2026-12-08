@@ -138,6 +138,16 @@ export const SALES_SCRIPT: Step[] = [
 	{ answer: DECIDER }
 ];
 
+/** The minutes after the call ("Protokoll schreiben" on). */
+export const SALES_SUMMARY =
+	'## Themen\n' +
+	'**Verschleißteile**: Frau Sander bestätigt sie als größtes Thema, „Renner und Penner“.\n\n' +
+	'**IT und ERP**: Ole Brandes hat keine Kapazität, das ERP wird 2027 umgestellt; für den Testlauf reicht ein Export.\n\n' +
+	'**Preis**: gefragt, auf den Business Case verwiesen.\n' +
+	'## Entscheidungen\n- Testlauf nur mit Export, keine Anbindung\n' +
+	'## Aufgaben\n- **Wir**: Feldliste an Ole Brandes, bis **Fr, 11.12.**\n- **Ole Brandes**: prüfen, was exportierbar ist\n' +
+	'## Offen\n- Termin mit Jan Halvorsen (Geschäftsführer), der am Ende entscheidet';
+
 /** What the agent proposes after the call; each one is written only on "Übernehmen". */
 export const SALES_PROPOSALS: MeetingProposal[] = [
 	{
