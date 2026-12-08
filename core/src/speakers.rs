@@ -2,8 +2,11 @@
 //! … instead of one "Andere". Online, one utterance at a time, as they come: each gets a speaker
 //! embedding (a vector that is close for the same voice; on a Mac WeSpeaker ResNet34 in Core ML,
 //! run by the Swift helper, `src/platform/macos/speakers.rs`), and [`Speakers`] puts it with the
-//! closest voice heard so far or opens a new one. A number, once given, stays with its voice for
-//! the whole meeting: nothing is renumbered or merged afterwards.
+//! closest voice heard so far. A number, the first one included, needs two utterances that sound alike and like no one
+//! heard so far: one odd utterance (a cough of the codec, a laugh, someone far from the
+//! microphone) stays "Andere" instead of becoming a speaker of its own. Over-splitting (one person
+//! under several numbers) is worse for the agent than a rare merge. A number, once given, stays
+//! with its voice for the whole meeting: nothing is renumbered or merged afterwards.
 //!
 //! The model ([`MODEL`]) is a small download of its own (`dictate model download wespeaker-coreml`,
 //! 7 MB); without it the lines stay "Andere".
@@ -55,10 +58,14 @@ pub fn download() -> Result<PathBuf> {
     Ok(bundle)
 }
 
-/// How alike two voices must sound (cosine of the embedding and a voice's mean) to be the same
-/// person; below it a new voice opens. Measured on synthetic voices (`docs/speakers.md`): 0.5
-/// merged two women's voices, 0.65 began to split one voice in two.
-pub const SAME_VOICE: f32 = 0.55;
+/// How alike an utterance must sound to a voice's mean (cosine of the embeddings) to be that
+/// person. Measured on synthetic calls, clean and with codec, band limit, echo and noise
+/// (`docs/speakers.md`).
+pub const SAME_VOICE: f32 = 0.6;
+/// How alike two utterances that match no voice must sound to open a new one together.
+pub const NEW_VOICE: f32 = 0.55;
+/// Unmatched utterances kept as candidates for a new voice (the most recent ones).
+const CANDIDATES: usize = 6;
 /// Utterances with less speech than this ("Ja.", "Genau.") give poor embeddings: they never open
 /// a voice nor move one's mean. They go to the closest voice when it is at least [`SHORT_VOICE`]
 /// alike, else they stay without a number ("Andere").
@@ -77,7 +84,10 @@ struct Voice {
 #[derive(Clone, Debug)]
 pub struct Speakers {
     voices: Vec<Voice>,
+    /// Utterances that matched no voice yet (unit length), waiting for a second one like them.
+    candidates: Vec<Vec<f32>>,
     pub same_voice: f32,
+    pub new_voice: f32,
     pub min_seconds: f32,
     pub short_voice: f32,
 }
@@ -96,7 +106,9 @@ impl Default for Speakers {
     fn default() -> Self {
         Speakers {
             voices: Vec::new(),
+            candidates: Vec::new(),
             same_voice: SAME_VOICE,
+            new_voice: NEW_VOICE,
             min_seconds: MIN_SECONDS,
             short_voice: SHORT_VOICE,
         }
@@ -113,8 +125,9 @@ impl Speakers {
     }
 
     /// Picks the speaker of one utterance: `embedding` from the model, `speech_seconds` how much
-    /// of it was speech. `None` for an embedding that is empty, zero or not finite, and for a
-    /// short utterance that sounds like no one heard so far.
+    /// of it was speech. `None` ("Andere") for an embedding that is empty, zero or not finite,
+    /// for a short utterance that sounds like no one heard so far, and for the first utterance of
+    /// what may be a new voice (it gets a number with the second one like it).
     pub fn assign(&mut self, embedding: &[f32], speech_seconds: f32) -> Option<Assigned> {
         let unit = unit(embedding)?;
         let best = self
@@ -145,16 +158,37 @@ impl Speakers {
                 })
             }
             _ => {
-                self.voices.push(Voice {
-                    sum: unit,
-                    utterances: 1,
-                });
-                Some(Assigned {
-                    speaker: self.voices.len(),
-                    similarity: 1.0,
-                    new: true,
-                })
+                let candidate = self
+                    .candidates
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| (i, cosine(&unit, c)))
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .filter(|(_, similarity)| *similarity >= self.new_voice);
+                match candidate {
+                    Some((i, _)) => {
+                        let mut sum = self.candidates.remove(i);
+                        sum.iter_mut().zip(&unit).for_each(|(s, u)| *s += u);
+                        Some(self.open(sum))
+                    }
+                    None => {
+                        self.candidates.push(unit);
+                        if self.candidates.len() > CANDIDATES {
+                            self.candidates.remove(0);
+                        }
+                        None
+                    }
+                }
             }
+        }
+    }
+
+    fn open(&mut self, sum: Vec<f32>) -> Assigned {
+        self.voices.push(Voice { sum, utterances: 2 });
+        Assigned {
+            speaker: self.voices.len(),
+            similarity: 1.0,
+            new: true,
         }
     }
 
@@ -268,39 +302,71 @@ mod tests {
 
     #[test]
     fn the_same_voice_keeps_its_number_others_get_the_next() {
-        fn s_assign(s: &mut Speakers, e: &[f32], secs: f32) -> usize {
-            s.assign(e, secs).unwrap().speaker
-        }
         let mut s = Speakers::new();
-        assert_eq!(s_assign(&mut s, &voice(0, 4, 0.3), 3.0), 1);
-        assert_eq!(s_assign(&mut s, &voice(1, 5, 0.3), 3.0), 2);
-        assert_eq!(s_assign(&mut s, &voice(0, 6, 0.4), 3.0), 1);
-        assert_eq!(s_assign(&mut s, &voice(2, 7, 0.2), 3.0), 3);
-        assert_eq!(s_assign(&mut s, &voice(1, 4, 0.5), 3.0), 2);
+        let mut label = |e: Vec<f32>| s.assign(&e, 3.0).map(|a| a.speaker);
+        // Each voice: its first utterance stays "Andere", the second like it opens its number.
+        assert_eq!(label(voice(0, 4, 0.3)), None);
+        assert_eq!(label(voice(0, 5, 0.2)), Some(1));
+        assert_eq!(label(voice(1, 5, 0.3)), None);
+        assert_eq!(label(voice(0, 6, 0.4)), Some(1));
+        assert_eq!(label(voice(1, 4, 0.2)), Some(2));
+        assert_eq!(label(voice(2, 7, 0.2)), None);
+        assert_eq!(label(voice(1, 4, 0.5)), Some(2));
+        assert_eq!(label(voice(2, 6, 0.3)), Some(3));
+        assert_eq!(label(voice(0, 5, 0.1)), Some(1));
         assert_eq!(s.count(), 3);
-        assert_eq!(s.utterances(), vec![2, 2, 1]);
+        assert_eq!(s.utterances(), vec![4, 3, 2]);
+    }
+
+    /// One odd utterance (unlike everyone, unlike every other odd one) never becomes a speaker:
+    /// a call of two people stays at two numbers however many outliers it has.
+    #[test]
+    fn odd_utterances_open_no_voice() {
+        let axis = |i: usize| {
+            let mut v = vec![0.0; 16];
+            v[i] = 1.0;
+            v
+        };
+        let mut s = Speakers::new();
+        for i in [0, 0, 1, 1] {
+            s.assign(&axis(i), 3.0);
+        }
+        assert_eq!(s.count(), 2);
+        for i in 2..12 {
+            assert_eq!(s.assign(&axis(i), 3.0), None);
+        }
+        assert_eq!(s.count(), 2);
+        // Only the last few odd ones are candidates: axis 2 is forgotten, axis 11 is not.
+        assert_eq!(s.assign(&axis(2), 3.0), None);
+        assert_eq!(s.assign(&axis(11), 3.0).unwrap().speaker, 3);
     }
 
     #[test]
     fn a_short_utterance_never_opens_a_voice_nor_moves_one() {
         let mut s = Speakers::new();
+        assert_eq!(s.assign(&voice(0, 1, 0.1), 3.0), None);
         assert!(s.assign(&voice(0, 1, 0.1), 3.0).unwrap().new);
         // "Ja." from someone new: too short to tell, and like no one heard so far.
+        assert_eq!(s.assign(&voice(3, 1, 0.1), 0.6), None);
         assert_eq!(s.assign(&voice(3, 1, 0.1), 0.6), None);
         // A short one somewhat like a known voice (cos 0.3) goes to it, without moving it.
         let short = s
             .assign(&[0.3, 0.0, 0.0, 0.954, 0.0, 0.0, 0.0, 0.0], 0.6)
             .unwrap();
         assert_eq!((short.speaker, short.new), (1, false));
-        assert_eq!(s.utterances(), vec![1]);
-        // Said at length, the new voice gets its own number.
+        assert_eq!(s.utterances(), vec![2]);
+        // Said at length, twice, the new voice gets its own number.
+        assert_eq!(s.assign(&voice(3, 1, 0.1), 2.5), None);
         assert_eq!(s.assign(&voice(3, 1, 0.1), 2.5).unwrap().speaker, 2);
     }
 
     #[test]
-    fn a_short_first_utterance_gets_no_number() {
+    fn short_utterances_never_make_the_first_voice() {
         let mut s = Speakers::new();
-        assert_eq!(s.assign(&voice(0, 1, 0.1), 0.4), None);
+        for _ in 0..3 {
+            assert_eq!(s.assign(&voice(0, 1, 0.1), 0.4), None);
+        }
+        assert_eq!(s.assign(&voice(0, 1, 0.1), 2.0), None);
         assert_eq!(s.assign(&voice(0, 1, 0.1), 2.0).unwrap().speaker, 1);
     }
 
@@ -314,14 +380,19 @@ mod tests {
     }
 
     #[test]
-    fn the_threshold_decides_between_same_and_new() {
+    fn the_thresholds_decide_between_same_and_new() {
+        let first = |s: &mut Speakers| {
+            s.assign(&[1.0, 0.0], 3.0);
+            s.assign(&[1.0, 0.0], 3.0).unwrap()
+        };
         let mut s = Speakers::new();
-        s.assign(&[1.0, 0.0], 3.0);
-        // cos = 0.6: the same voice; cos = 0.3: another.
+        assert_eq!(first(&mut s).speaker, 1);
+        // cos = 0.6: the same voice; cos = 0.3: maybe another, a second like it opens it.
         assert_eq!(s.assign(&[0.6, 0.8], 3.0).unwrap().speaker, 1);
         let mut s = Speakers::new();
-        s.assign(&[1.0, 0.0], 3.0);
-        let other = s.assign(&[0.3, 0.954], 3.0).unwrap();
+        first(&mut s);
+        assert_eq!(s.assign(&[0.3, 0.954], 3.0), None);
+        let other = s.assign(&[0.2, 0.98], 3.0).unwrap();
         assert_eq!((other.speaker, other.new), (2, true));
     }
 

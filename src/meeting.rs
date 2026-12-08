@@ -4,7 +4,8 @@
 //! ("Andere", the people in a call: `dictate-ane system-audio`, a Core Audio tap). The people on the
 //! Mac's sound are told apart by voice when the speaker model is installed (`dictate model download
 //! wespeaker-coreml`): "Sprecher 1", "Sprecher 2", … in the order they first speak, one embedding
-//! per utterance, clustered online (`core/src/speakers.rs`). Each source is
+//! per utterance, clustered online (`core/src/speakers.rs`; a new number takes two utterances
+//! alike, so one odd line never becomes a speaker). Each source is
 //! cut into utterances at pauses ([`Segmenter`]); every utterance is transcribed by our own speech
 //! model instance (the dictation one stays free), shown live while it is spoken and final after
 //! the pause. Final lines go, batched, to one long-running Claude Code session
@@ -1760,12 +1761,7 @@ fn run(
 /// transcription or agent. Prints one line per utterance with the time the embedding took; with
 /// `truth` (`start<TAB>end<TAB>speaker` per line) also how often two people got one number
 /// ("merged") and one person several ("split").
-pub fn label_recording(
-    file: &Path,
-    truth: Option<&Path>,
-    same_voice: Option<f32>,
-    min_seconds: Option<f32>,
-) -> Result<()> {
+pub fn label_recording(file: &Path, truth: Option<&Path>, mut speakers: Speakers) -> Result<()> {
     let bundle = crate::speakers::bundle();
     ensure!(
         crate::speakers::installed(&bundle),
@@ -1783,13 +1779,6 @@ pub fn label_recording(
         "speaker model loaded in {} ms",
         started.elapsed().as_millis()
     );
-    let mut speakers = Speakers::new();
-    if let Some(t) = same_voice {
-        speakers.same_voice = t;
-    }
-    if let Some(t) = min_seconds {
-        speakers.min_seconds = t;
-    }
     let mut cut = Segmenter::new(clip.rate, 0.0);
     let mut segments = Vec::new();
     for chunk in clip.samples.chunks((clip.rate / 10) as usize) {
@@ -1836,7 +1825,7 @@ pub fn label_recording(
     times.sort_by(f64::total_cmp);
     if let (Some(median), Some(max)) = (times.get(times.len() / 2), times.last()) {
         println!(
-            "{} utterances ({unlabelled} too short to tell, \"Andere\"), {} voices; embedding median {median:.0} ms, max {max:.0} ms; helper {} MB",
+            "{} utterances ({unlabelled} \"Andere\": too short or a first odd one), {} voices; embedding median {median:.0} ms, max {max:.0} ms; helper {} MB",
             segments.len(),
             speakers.count(),
             embedder

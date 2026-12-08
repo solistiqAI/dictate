@@ -252,9 +252,12 @@ enum SouffleurCommand {
         /// Who really spoke: `start<TAB>end<TAB>name` per line (seconds); prints merges and splits.
         #[arg(long)]
         truth: Option<PathBuf>,
-        /// How alike a voice must sound to be the same speaker (cosine, default 0.55).
+        /// How alike a voice must sound to be the same speaker (cosine, default 0.6).
         #[arg(long)]
         same_voice: Option<f32>,
+        /// How alike two unmatched utterances must sound to open a new speaker (default 0.55).
+        #[arg(long)]
+        new_voice: Option<f32>,
         /// Seconds of speech below which an utterance opens no voice (default 2.0).
         #[arg(long)]
         min_seconds: Option<f32>,
@@ -685,9 +688,14 @@ fn saved_meetings(command: SouffleurCommand) -> Result<()> {
             recording,
             truth,
             same_voice,
+            new_voice,
             min_seconds,
         } => {
-            meeting::label_recording(&recording, truth.as_deref(), same_voice, min_seconds)?;
+            let mut speakers = speakers::Speakers::new();
+            speakers.same_voice = same_voice.unwrap_or(speakers.same_voice);
+            speakers.new_voice = new_voice.unwrap_or(speakers.new_voice);
+            speakers.min_seconds = min_seconds.unwrap_or(speakers.min_seconds);
+            meeting::label_recording(&recording, truth.as_deref(), speakers)?;
         }
         SouffleurCommand::Start | SouffleurCommand::Stop => {
             let start = matches!(command, SouffleurCommand::Start);
