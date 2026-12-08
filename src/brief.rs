@@ -1,0 +1,604 @@
+//! The Souffleur before and after a meeting, when the profile asks for it.
+//!
+//! - **Preparation** (`prepare_prompt`): one agent run with `prepare_model` and the meeting's
+//!   read tools writes a briefing (`# title`, then `## section` blocks). It starts from the
+//!   panel ("Vorbereiten") or by itself when a meeting starts without one; the meeting's agent
+//!   gets it as context instead of looking the meeting up again.
+//! - **Follow-up** (`follow_up_prompt`): after the meeting one tool-less run proposes what to
+//!   record (a note, a task, a mail draft), as JSON. Nothing is written until the person applies
+//!   a proposal; then a short run may use only the one tool the profile names for its kind.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use serde_json::Value;
+
+use crate::config::Config;
+use crate::meeting::{self, Sink, Update};
+use crate::protocol::{MeetingBrief, MeetingBriefSection, MeetingProposal};
+
+const PREPARE_PROMPT: &str = include_str!("meeting-prepare-prompt.txt");
+const FOLLOW_UP_PROMPT: &str = include_str!("meeting-follow-up-prompt.txt");
+const APPLY_PROMPT: &str = include_str!("meeting-apply-prompt.txt");
+/// A preparation may read a few sources with a stronger model and thinking on.
+const PREPARE_TIMEOUT: Duration = Duration::from_secs(150);
+const FOLLOW_UP_TIMEOUT: Duration = Duration::from_secs(120);
+const APPLY_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// The briefing as the app keeps it, shared with the running meeting.
+#[derive(Debug, Default)]
+pub struct Slot {
+    pub brief: Option<MeetingBrief>,
+    /// A meeting's agent has it already (its first turn or a "[Vorbereitung]" message).
+    pub given: bool,
+    /// Bumped when the briefing is thrown away: a preparation still running then writes nothing.
+    pub generation: u64,
+}
+
+pub type BriefSlot = Arc<Mutex<Slot>>;
+
+impl Slot {
+    pub fn ready(&self) -> Option<&MeetingBrief> {
+        self.brief.as_ref().filter(|b| b.state == "ready")
+    }
+
+    pub fn preparing(&self) -> bool {
+        self.brief.as_ref().is_some_and(|b| b.state == "preparing")
+    }
+
+    /// A new meeting: the briefing of the one before goes.
+    pub fn clear(&mut self) {
+        self.brief = None;
+        self.given = false;
+        self.generation += 1;
+    }
+}
+
+/// A proposal with what the run that applies it needs (kept here, the page sees only the view).
+#[derive(Clone, Debug)]
+pub struct Proposal {
+    pub view: MeetingProposal,
+    pub instructions: String,
+}
+
+/// Whether the profile asks for a preparation.
+pub fn can_prepare() -> bool {
+    !crate::profile::current()
+        .souffleur
+        .prepare_prompt
+        .trim()
+        .is_empty()
+}
+
+/// Starts the preparation in its own thread: the slot and the sink get every step.
+pub fn start_prepare(config: Config, slot: BriefSlot, sink: Sink) {
+    let generation = {
+        let mut slot = slot.lock().unwrap();
+        slot.brief = Some(preparing(""));
+        slot.given = false;
+        slot.generation
+    };
+    sink(Update::Brief(Some(preparing(""))));
+    std::thread::spawn(move || {
+        let publish = |brief: MeetingBrief| {
+            let mut s = slot.lock().unwrap();
+            if s.generation != generation {
+                return;
+            }
+            s.brief = Some(brief.clone());
+            drop(s);
+            sink(Update::Brief(Some(brief)));
+        };
+        let brief = prepare(&config, None, &|activity| publish(preparing(activity)));
+        publish(brief);
+    });
+}
+
+fn preparing(activity: &str) -> MeetingBrief {
+    MeetingBrief {
+        state: "preparing".into(),
+        activity: activity.into(),
+        ..MeetingBrief::default()
+    }
+}
+
+/// The preparation, blocking: `activity` hears what it reads. Never fails: a problem is a
+/// briefing in state "failed" with the reason. `meeting` names the meeting instead of the
+/// calendar (`dictate souffleur --prepare-only --meeting "…"`, to try it for any meeting).
+pub fn prepare(config: &Config, meeting: Option<&str>, activity: &dyn Fn(&str)) -> MeetingBrief {
+    let failed = |why: String| MeetingBrief {
+        state: "failed".into(),
+        activity: why,
+        ..MeetingBrief::default()
+    };
+    let souffleur = crate::profile::current().souffleur.clone();
+    let Some(binary) = meeting::claude_binary() else {
+        return failed(
+            crate::text::pick("Claude Code nicht gefunden", "Claude Code not found").into(),
+        );
+    };
+    let mut system = PREPARE_PROMPT.replace("{language}", crate::text::pick("German", "English"));
+    let context = souffleur.context.trim();
+    if !context.is_empty() {
+        system.push_str("\n\nAbout the person and their sources:\n");
+        system.push_str(context);
+        system.push('\n');
+    }
+    system.push_str("\n\nWhat to prepare:\n");
+    system.push_str(souffleur.prepare_prompt.trim());
+    system.push('\n');
+    let mut command = Command::new(&binary);
+    command
+        .args(["-p", "--output-format", "stream-json", "--verbose"])
+        .args(["--no-session-persistence"])
+        .args(["--model", &config.model_name(config.prepare_setting())])
+        .envs(config.model_env(config.prepare_setting()))
+        .args(["--permission-mode", "dontAsk"])
+        .args(["--append-system-prompt", &system])
+        .args(["--tools", &souffleur.builtin_tools()])
+        .arg("--allowedTools")
+        .args(&souffleur.allowed_tools)
+        .current_dir(meeting::agent_folder(config));
+    let mut input = format!(
+        "{} {}",
+        crate::text::pick("Jetzt ist", "It is now"),
+        meeting::when(meeting::now())
+    );
+    if let Some(named) = meeting.map(str::trim).filter(|m| !m.is_empty()) {
+        input.push_str(crate::text::pick(
+            ". Bereite diesen Termin vor, nicht den aus dem Kalender: ",
+            ". Prepare this meeting, not the one in the calendar: ",
+        ));
+        input.push_str(named);
+    }
+    let started = Instant::now();
+    eprintln!(
+        "souffleur: preparing with {} in {}",
+        config.model_name(config.prepare_setting()),
+        meeting::agent_folder(config).display()
+    );
+    match run_agent(command, &input, PREPARE_TIMEOUT, &mut |name, input| {
+        activity(&meeting::activity(name, input));
+    }) {
+        Ok(run) if !run.failed => {
+            eprintln!(
+                "souffleur: prepared in {:.0} s",
+                started.elapsed().as_secs_f32()
+            );
+            match parse_brief(&run.text) {
+                Some(brief) => brief,
+                None => failed(
+                    crate::text::pick(
+                        "Kein Termin zum Vorbereiten gefunden",
+                        "No meeting to prepare",
+                    )
+                    .into(),
+                ),
+            }
+        }
+        Ok(run) => failed(short(&run.text)),
+        Err(e) => {
+            eprintln!("souffleur: preparation: {e:#}");
+            failed(short(&format!("{e:#}")))
+        }
+    }
+}
+
+/// "# title" and "## section" blocks; None for "-" or an answer without sections.
+pub fn parse_brief(text: &str) -> Option<MeetingBrief> {
+    let mut title = String::new();
+    let mut sections: Vec<MeetingBriefSection> = Vec::new();
+    for line in text.lines() {
+        if let Some(heading) = line.strip_prefix("## ") {
+            sections.push(MeetingBriefSection {
+                heading: heading.trim().to_string(),
+                body: String::new(),
+            });
+        } else if let Some(t) = line.strip_prefix("# ").filter(|_| sections.is_empty()) {
+            title = t.trim().to_string();
+        } else if let Some(section) = sections.last_mut() {
+            section.body.push_str(line);
+            section.body.push('\n');
+        }
+    }
+    for section in &mut sections {
+        section.body = section.body.trim().to_string();
+    }
+    sections.retain(|s| !s.heading.is_empty() && !s.body.is_empty());
+    if sections.is_empty() {
+        return None;
+    }
+    Some(MeetingBrief {
+        state: "ready".into(),
+        title,
+        activity: String::new(),
+        sections,
+    })
+}
+
+/// The briefing as Markdown again, for the meeting's agent and the transcript.
+pub fn markdown(brief: &MeetingBrief) -> String {
+    let mut out = String::new();
+    if !brief.title.is_empty() {
+        out.push_str(&format!("# {}\n\n", brief.title));
+    }
+    for s in &brief.sections {
+        out.push_str(&format!("## {}\n{}\n\n", s.heading, s.body));
+    }
+    out.trim_end().to_string()
+}
+
+/// After the meeting: what to record, from the transcript, the briefing and the key facts.
+/// Empty when the profile asks for none or nothing is worth it.
+pub fn follow_up(
+    config: &Config,
+    transcript: &str,
+    brief: Option<&MeetingBrief>,
+    list: &[String],
+) -> Result<Vec<Proposal>> {
+    let souffleur = crate::profile::current().souffleur.clone();
+    if souffleur.follow_up_prompt.trim().is_empty() || souffleur.follow_up_tools.is_empty() {
+        return Ok(Vec::new());
+    }
+    let binary = meeting::claude_binary().context("Claude Code not found")?;
+    let kinds: Vec<&str> = souffleur
+        .follow_up_tools
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let mut input = FOLLOW_UP_PROMPT
+        .replace("{language}", crate::text::pick("German", "English"))
+        .replace("{kinds}", &kinds.join(", "))
+        .replace("{today}", &meeting::when(meeting::now()));
+    input.push_str("\n\nWhat to propose:\n");
+    input.push_str(souffleur.follow_up_prompt.trim());
+    input.push('\n');
+    let context = souffleur.context.trim();
+    if !context.is_empty() {
+        input.push_str("\nAbout the person and their sources:\n");
+        input.push_str(context);
+        input.push('\n');
+    }
+    if let Some(brief) = brief {
+        input.push_str("\n<briefing>\n");
+        input.push_str(&markdown(brief));
+        input.push_str("\n</briefing>\n");
+    }
+    input.push_str("\n<transcript>\n");
+    input.push_str(transcript.trim());
+    input.push_str("\n</transcript>\n");
+    if !list.is_empty() {
+        input.push_str("\nKey facts at the end:\n");
+        for l in list {
+            input.push_str(&format!("- {l}\n"));
+        }
+    }
+    let mut command = Command::new(&binary);
+    command
+        .args(["-p", "--output-format", "text", "--no-session-persistence"])
+        .args(["--tools", ""])
+        .args(["--model", &config.model_name(&config.meeting_model)])
+        .envs(config.model_env(&config.meeting_model))
+        .current_dir(std::env::temp_dir())
+        .env("MAX_THINKING_TOKENS", "0");
+    let out = run_text(command, &input, FOLLOW_UP_TIMEOUT)?;
+    Ok(parse_proposals(&out, &kinds))
+}
+
+/// The follow-up's answer: a JSON array (code fences and text around it allowed); only the
+/// profile's kinds, ids from 0.
+pub fn parse_proposals(answer: &str, kinds: &[&str]) -> Vec<Proposal> {
+    let (Some(start), Some(end)) = (answer.find('['), answer.rfind(']')) else {
+        return Vec::new();
+    };
+    if end < start {
+        return Vec::new();
+    }
+    let Ok(items) = serde_json::from_str::<Vec<Value>>(&answer[start..=end]) else {
+        return Vec::new();
+    };
+    let text = |v: &Value, key: &str| v[key].as_str().unwrap_or_default().trim().to_string();
+    items
+        .iter()
+        .filter(|item| kinds.contains(&item["kind"].as_str().unwrap_or_default()))
+        .filter(|item| !text(item, "title").is_empty() && !text(item, "instructions").is_empty())
+        .enumerate()
+        .map(|(id, item)| Proposal {
+            view: MeetingProposal {
+                id,
+                kind: text(item, "kind"),
+                title: text(item, "title"),
+                body: text(item, "body"),
+                state: "open".into(),
+                result: String::new(),
+            },
+            instructions: text(item, "instructions"),
+        })
+        .collect()
+}
+
+/// Applies one proposal: a short run that may use only `tool` (and ToolSearch to load it).
+/// The link to what it made, or "" when it gave none.
+pub fn apply(config: &Config, tool: &str, proposal: &Proposal) -> Result<String> {
+    let binary = meeting::claude_binary().context("Claude Code not found")?;
+    let system = APPLY_PROMPT.replace("{tool}", tool);
+    let mut command = Command::new(&binary);
+    command
+        .args(["-p", "--output-format", "stream-json", "--verbose"])
+        .args(["--no-session-persistence"])
+        .args(["--model", &config.model_name(&config.meeting_model)])
+        .envs(config.model_env(&config.meeting_model))
+        .args(["--permission-mode", "dontAsk"])
+        .args(["--append-system-prompt", &system])
+        .args(["--tools", "ToolSearch"])
+        .args(["--allowedTools", tool, "ToolSearch"])
+        .current_dir(meeting::agent_folder(config))
+        .env("MAX_THINKING_TOKENS", "0");
+    let input = apply_input(proposal);
+    let mut used = false;
+    let run = run_agent(command, &input, APPLY_TIMEOUT, &mut |name, _| {
+        used |= name == tool;
+    })?;
+    let answer = run.text.trim();
+    ensure!(!run.failed, "{}", short(answer));
+    if let Some(why) = answer
+        .strip_prefix("ERROR:")
+        .or_else(|| answer.strip_prefix("FEHLER:"))
+    {
+        bail!("{}", short(why.trim()));
+    }
+    ensure!(
+        used,
+        "{}",
+        crate::text::pick("Das Werkzeug wurde nicht benutzt", "The tool was not used")
+    );
+    Ok(first_link(answer))
+}
+
+/// What the apply run gets: the proposal as the panel showed it (kind, title, body), which the
+/// person saw and accepted, then the instructions. The body goes along because instructions may
+/// point at it ("the summary above") and the values written must be the ones that were shown.
+fn apply_input(proposal: &Proposal) -> String {
+    let mut input = format!("{}: {}\n", proposal.view.kind, proposal.view.title);
+    let body = proposal.view.body.trim();
+    if !body.is_empty() {
+        input += &format!("\nWhat the person saw and accepted:\n{body}\n");
+    }
+    input += &format!("\nInstructions:\n{}", proposal.instructions.trim());
+    input
+}
+
+/// The first https link in a text (Markdown links included).
+pub fn first_link(text: &str) -> String {
+    text.find("https://")
+        .map(|at| {
+            text[at..]
+                .split(|c: char| c.is_whitespace() || matches!(c, ')' | '>' | '"' | '\'' | ']'))
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches(['.', ','])
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+fn short(text: &str) -> String {
+    let line = text.trim().lines().last().unwrap_or_default();
+    line.chars().take(200).collect()
+}
+
+struct Run {
+    text: String,
+    failed: bool,
+}
+
+/// `claude -p --output-format stream-json` with `input` on stdin: every tool it calls goes to
+/// `tool`, the result's text comes back. Killed after `timeout`.
+fn run_agent(
+    mut command: Command,
+    input: &str,
+    timeout: Duration,
+    tool: &mut dyn FnMut(&str, &Value),
+) -> Result<Run> {
+    let mut child = command
+        .env("PATH", meeting::agent_path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("start claude")?;
+    let mut stdin = child.stdin.take().context("claude stdin")?;
+    let input = input.to_string();
+    std::thread::spawn(move || {
+        let _ = stdin.write_all(input.as_bytes());
+    });
+    let errors = child.stderr.take().context("claude stderr")?;
+    let tail = Arc::new(Mutex::new(String::new()));
+    {
+        let tail = tail.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(errors).lines().map_while(Result::ok) {
+                eprintln!("souffleur agent: {line}");
+                *tail.lock().unwrap() = line;
+            }
+        });
+    }
+    let output = child.stdout.take().context("claude stdout")?;
+    let (lines, events) = std::sync::mpsc::channel::<Value>();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            if let Ok(event) = serde_json::from_str::<Value>(&line)
+                && lines.send(event).is_err()
+            {
+                break;
+            }
+        }
+    });
+    let started = Instant::now();
+    let mut result: Option<Run> = None;
+    loop {
+        match events.recv_timeout(Duration::from_millis(200)) {
+            Ok(event) => match event["type"].as_str() {
+                Some("assistant") => {
+                    for item in event["message"]["content"].as_array().into_iter().flatten() {
+                        if item["type"] == "tool_use" {
+                            let name = item["name"].as_str().unwrap_or_default();
+                            eprintln!("souffleur agent: {name}");
+                            tool(name, &item["input"]);
+                        }
+                    }
+                }
+                Some("result") => {
+                    eprintln!("souffleur agent: {}", meeting::usage(&event));
+                    result = Some(Run {
+                        text: event["result"].as_str().unwrap_or_default().to_string(),
+                        failed: event["is_error"].as_bool().unwrap_or(false)
+                            || event["subtype"].as_str().is_some_and(|s| s != "success"),
+                    });
+                }
+                _ => {}
+            },
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if started.elapsed() > timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!(
+                "{} {} s",
+                crate::text::pick("keine Antwort nach", "no answer after"),
+                timeout.as_secs()
+            );
+        }
+    }
+    let _ = child.wait();
+    result.ok_or_else(|| {
+        let why = tail.lock().unwrap().clone();
+        anyhow!(
+            "{}",
+            if why.is_empty() {
+                "claude: no result".to_string()
+            } else {
+                why
+            }
+        )
+    })
+}
+
+/// `claude -p --output-format text` with `input` on stdin; its answer.
+fn run_text(mut command: Command, input: &str, timeout: Duration) -> Result<String> {
+    let mut child = command
+        .env("PATH", meeting::agent_path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("start claude")?;
+    let mut stdin = child.stdin.take().context("claude stdin")?;
+    let input = input.to_string();
+    std::thread::spawn(move || {
+        let _ = stdin.write_all(input.as_bytes());
+    });
+    let mut stdout = child.stdout.take().context("claude stdout")?;
+    let reader = std::thread::spawn(move || {
+        let mut out = String::new();
+        let _ = stdout.read_to_string(&mut out);
+        out
+    });
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if started.elapsed() > timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("no answer within {} s", timeout.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let out = reader.join().unwrap_or_default();
+    ensure!(
+        status.success(),
+        "claude: {}",
+        out.lines().last().unwrap_or("failed")
+    );
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_briefing_is_a_title_and_sections() {
+        let brief = parse_brief(
+            "Some words first.\n# Kickoff · Example GmbH · 14:00\n\n## At a glance\n- Wholesale, **2 sites**\n\n## Questions\n1. Who decides?\n## Empty\n",
+        )
+        .unwrap();
+        assert_eq!(brief.state, "ready");
+        assert_eq!(brief.title, "Kickoff · Example GmbH · 14:00");
+        assert_eq!(
+            brief
+                .sections
+                .iter()
+                .map(|s| (s.heading.as_str(), s.body.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("At a glance", "- Wholesale, **2 sites**"),
+                ("Questions", "1. Who decides?")
+            ]
+        );
+        assert!(parse_brief("-").is_none());
+        assert!(parse_brief("# Only a title").is_none());
+        let again = parse_brief(&markdown(&brief)).unwrap();
+        assert_eq!(again, brief);
+    }
+
+    #[test]
+    fn proposals_come_as_json_of_known_kinds() {
+        let answer = "Here you go:\n```json\n[\n {\"kind\": \"Task\", \"title\": \"Send the list\", \"body\": \"Due **2026-12-11**\", \"instructions\": \"Create a task for Anna Beispiel\"},\n {\"kind\": \"Invoice\", \"title\": \"x\", \"body\": \"\", \"instructions\": \"y\"},\n {\"kind\": \"Note\", \"title\": \"\", \"body\": \"\", \"instructions\": \"z\"},\n {\"kind\": \"Note\", \"title\": \"Log the call\", \"body\": \"- Spoke about stock\", \"instructions\": \"Log it on Example GmbH\"}\n]\n```";
+        let found = parse_proposals(answer, &["Note", "Task"]);
+        assert_eq!(
+            found
+                .iter()
+                .map(|p| (p.view.id, p.view.kind.as_str(), p.view.title.as_str()))
+                .collect::<Vec<_>>(),
+            [(0, "Task", "Send the list"), (1, "Note", "Log the call")]
+        );
+        assert_eq!(found[0].view.state, "open");
+        assert_eq!(found[1].instructions, "Log it on Example GmbH");
+        assert!(parse_proposals("[]", &["Note"]).is_empty());
+        assert!(parse_proposals("nothing", &["Note"]).is_empty());
+    }
+
+    #[test]
+    fn the_apply_run_gets_what_the_person_accepted() {
+        let answer = "[{\"kind\": \"Note\", \"title\": \"Log the call\", \"body\": \"- Spoke about stock\\n- Anna sends the list\", \"instructions\": \"Log the summary above on Example GmbH\"}]";
+        let found = parse_proposals(answer, &["Note"]);
+        let input = apply_input(&found[0]);
+        assert_eq!(
+            input,
+            "Note: Log the call\n\nWhat the person saw and accepted:\n- Spoke about stock\n- Anna sends the list\n\nInstructions:\nLog the summary above on Example GmbH"
+        );
+        let mut bare = found[0].clone();
+        bare.view.body = String::new();
+        assert!(!apply_input(&bare).contains("accepted"));
+    }
+
+    #[test]
+    fn the_first_link() {
+        assert_eq!(
+            first_link("Done: [the task](https://tasks.example.com/9). Anything else?"),
+            "https://tasks.example.com/9"
+        );
+        assert_eq!(
+            first_link("Created https://crm.example.com/a/1, ok."),
+            "https://crm.example.com/a/1"
+        );
+        assert_eq!(first_link("Done."), "");
+    }
+}

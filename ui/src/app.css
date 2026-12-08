@@ -46,25 +46,27 @@
 }
 
 :root[data-theme='dark'] {
-	--bg: #1e1e20;
-	--surface: #2a2a2c;
-	--surface-2: #38383b;
-	--input: #1e1e20;
+	/* SOLISTIQ's petrol steps (brand: design/brand.yml): the deep petrol as the ground, the petrol
+	   for groups and the panel on petrol for what sits in them. */
+	--bg: #051e28;
+	--surface: #002d3f;
+	--surface-2: #0f374b;
+	--input: #051e28;
 	--border: rgba(255, 255, 255, 0.12);
-	--separator: rgba(255, 255, 255, 0.07);
-	--text: #ececee;
-	--muted: #9d9da3;
+	--separator: rgba(255, 255, 255, 0.08);
+	--text: #edf1ef;
+	--muted: #93abb2;
 	--accent: #80c9dc;
-	--accent-text: #14272d;
+	--accent-text: #051e28;
 	--accent-soft: color-mix(in srgb, #80c9dc 16%, transparent);
 	--ok: #9bc7a3;
 	--warn: #e0b282;
 	--err: #f39ca9;
-	--sidebar: #262628;
-	--sidebar-text: #ececee;
-	--sidebar-muted: #9d9da3;
+	--sidebar: #002d3f;
+	--sidebar-text: #edf1ef;
+	--sidebar-muted: #93abb2;
 	--sidebar-active: #80c9dc;
-	--sidebar-active-text: #14272d;
+	--sidebar-active-text: #051e28;
 	--sidebar-border: rgba(255, 255, 255, 0.06);
 	/* The mark in the app icon's own colours on the dark sidebar. */
 	--mark-side: #fff;
@@ -74,7 +76,7 @@
 	--mark-face-3: #6f8f99;
 	--mark-face-4: #436d7a;
 	--shadow-group: 0 0 0 0.5px rgba(255, 255, 255, 0.08);
-	--key-bg: #3a3a3d;
+	--key-bg: #0f374b;
 	--key-shadow: 0 0.5px 0 rgba(0, 0, 0, 0.6), 0 0 0 0.5px rgba(255, 255, 255, 0.1);
 	--me: #80c9dc;
 	--others: #cfa9e0;

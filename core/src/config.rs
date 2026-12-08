@@ -40,6 +40,9 @@ pub struct Config {
     /// preferred language: German when it is German, else English), "de" or "en" (`text.rs`).
     #[serde(default = "default_language")]
     pub ui_language: String,
+    /// Light or dark windows: "auto" (like the system), "light" or "dark".
+    #[serde(default = "default_language")]
+    pub appearance: String,
     /// The microphone to record from (its name, `dictate mic` lists them); empty = the Mac's
     /// default input (System Settings → Sound). A chosen one that is not connected falls back
     /// to the default.
@@ -110,9 +113,25 @@ pub struct Config {
     /// The Claude model the Souffleur's agent runs on ("sonnet", "haiku", "opus" or a full id).
     #[serde(default = "default_meeting_model")]
     pub meeting_model: String,
+    /// The Claude model of the Souffleur's preparation before a meeting (the profile's
+    /// `prepare_prompt`): one run, so a stronger one than the meeting's.
+    #[serde(default = "default_prepare_model")]
+    pub prepare_model: String,
+    /// The model behind `meeting_model = "local"`: a model name the server knows
+    /// ("gpt-oss:120b"). Claude Code talks to it through `local_url`.
+    #[serde(default)]
+    pub local_model: String,
+    /// Where the local model answers: a server with Anthropic's Messages API (Ollama, or a tunnel
+    /// to one).
+    #[serde(default = "default_local_url")]
+    pub local_url: String,
     /// Extra instructions for the agent, appended to `src/meeting-prompt.txt`.
     #[serde(default)]
     pub meeting_instructions: String,
+    /// After a meeting, write minutes ("Protokoll") beside the transcript, for the person to
+    /// copy and share. Off when another tool already records the meeting.
+    #[serde(default)]
+    pub meeting_summary: bool,
     /// The folder the agent works in (its CLAUDE.md/AGENTS.md, the repos it can read); empty =
     /// the profile's folder when it exists, else the home folder.
     #[serde(default)]
@@ -178,6 +197,53 @@ impl Dictionary {
 
 fn default_meeting_model() -> String {
     "sonnet".into()
+}
+
+fn default_prepare_model() -> String {
+    "opus".into()
+}
+
+fn default_local_url() -> String {
+    "http://localhost:11434".into()
+}
+
+/// `meeting_model` for "the local model" (`local_model` at `local_url`) instead of Claude.
+pub const LOCAL: &str = "local";
+
+impl Config {
+    /// What Claude Code's `--model` gets for a model setting: the local model's name for
+    /// [`LOCAL`], else the setting itself ("sonnet", a full id).
+    pub fn model_name(&self, setting: &str) -> String {
+        if setting.trim() == LOCAL {
+            self.local_model.trim().to_string()
+        } else {
+            setting.trim().to_string()
+        }
+    }
+
+    /// The environment that points Claude Code at the local server for [`LOCAL`]; nothing for
+    /// a Claude model.
+    pub fn model_env(&self, setting: &str) -> Vec<(&'static str, String)> {
+        if setting.trim() != LOCAL {
+            return Vec::new();
+        }
+        vec![
+            ("ANTHROPIC_BASE_URL", self.local_url.trim().to_string()),
+            ("ANTHROPIC_AUTH_TOKEN", "local".into()),
+            ("ANTHROPIC_API_KEY", String::new()),
+            ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1".into()),
+        ]
+    }
+
+    /// The model setting of the preparation: the local one when the meeting runs locally (then
+    /// nothing of the meeting goes to Claude), else `prepare_model`.
+    pub fn prepare_setting(&self) -> &str {
+        if self.meeting_model.trim() == LOCAL {
+            LOCAL
+        } else {
+            &self.prepare_model
+        }
+    }
 }
 
 fn default_read_key() -> String {
@@ -295,6 +361,7 @@ impl Default for Config {
             model: default_model(),
             language: default_language(),
             ui_language: default_language(),
+            appearance: default_language(),
             microphone: String::new(),
             learn_from_corrections: true,
             voice_commands: true,
@@ -315,7 +382,11 @@ impl Default for Config {
             meeting_microphone: String::new(),
             meeting_system_audio: true,
             meeting_model: default_meeting_model(),
+            prepare_model: default_prepare_model(),
+            local_model: String::new(),
+            local_url: default_local_url(),
             meeting_instructions: String::new(),
+            meeting_summary: false,
             meeting_folder: String::new(),
             dictionary: Dictionary::default(),
             triggers: default_triggers(),
@@ -360,6 +431,19 @@ impl Config {
     /// The whole dictionary: the profile's default words the user kept, then their own.
     pub fn vocabulary(&self) -> Vec<String> {
         self.dictionary.words(&crate::profile::current().dictionary)
+    }
+
+    /// The dictionary in a meeting: [`Self::vocabulary`] plus the profile's meeting words
+    /// (`[souffleur] dictionary`), each word once.
+    pub fn meeting_vocabulary(&self) -> Vec<String> {
+        let mut words = self.vocabulary();
+        for word in &crate::profile::current().souffleur.dictionary {
+            let word = word.trim();
+            if !word.is_empty() && !words.iter().any(|w| w.eq_ignore_ascii_case(word)) {
+                words.push(word.to_string());
+            }
+        }
+        words
     }
 
     /// Replaces the whole dictionary (the page sends it like that).
@@ -440,6 +524,21 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_points_claude_code_at_the_local_server() {
+        let mut config = Config::default();
+        assert_eq!(config.model_name(&config.meeting_model), "sonnet");
+        assert!(config.model_env(&config.meeting_model).is_empty());
+        assert_eq!(config.prepare_setting(), "opus");
+        config.meeting_model = LOCAL.into();
+        config.local_model = "gpt-oss:20b".into();
+        assert_eq!(config.model_name(&config.meeting_model), "gpt-oss:20b");
+        assert_eq!(config.prepare_setting(), LOCAL);
+        let env = config.model_env(config.prepare_setting());
+        assert!(env.contains(&("ANTHROPIC_BASE_URL", "http://localhost:11434".into())));
+        assert!(env.contains(&("ANTHROPIC_API_KEY", String::new())));
+    }
 
     #[test]
     fn defaults_round_trip_and_parse() {

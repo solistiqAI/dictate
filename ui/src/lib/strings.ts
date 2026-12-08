@@ -37,6 +37,10 @@ export const de = {
 	'general.ui_language.auto': 'Wie das System',
 	'general.ui_language.de': 'Deutsch',
 	'general.ui_language.en': 'English',
+	'general.appearance': 'Darstellung',
+	'general.appearance.auto': 'Wie das System',
+	'general.appearance.light': 'Hell',
+	'general.appearance.dark': 'Dunkel',
 	'general.bar': 'Leiste unten am Bildschirm',
 	'general.bar.hint': 'Diktieren, Souffleur und Einstellungen mit einem Klick; zeigt, wenn der Souffleur läuft',
 	'general.login': 'Beim Anmelden starten',
@@ -203,7 +207,12 @@ export const de = {
 		'Was der Mac abspielt, also die anderen im Call. macOS fragt beim ersten Start nach „Systemaudioaufnahme“',
 	'meeting.agent': 'Agent',
 	'meeting.model': 'Modell',
-	'meeting.model.hint': 'Sonnet ist gut und schnell, Haiku am schnellsten, Opus gründlich, aber langsamer',
+	'meeting.model.hint': 'Sonnet ist gut und schnell, Haiku am schnellsten, Opus gründlich, aber langsamer. Lokal: ein eigenes Modell, nichts geht an Claude',
+	'meeting.model.local': 'Lokal',
+	'meeting.local': 'Lokales Modell',
+	'meeting.local.hint': 'Name des Modells und Adresse des Servers (Ollama oder ein anderer mit Anthropics Messages API). Gilt auch für die Vorbereitung',
+	'meeting.local.model': 'Modell',
+	'meeting.local.url': 'Adresse',
 	'meeting.instructions': 'Zusätzliche Anweisungen',
 	'meeting.instructions.hint':
 		'Kommen zu seinen Anweisungen dazu, etwa worum es im Meeting geht oder in welcher Sprache er antwortet',
@@ -249,6 +258,28 @@ export const de = {
 	'panel.transcript.none': 'Noch nichts gesagt.',
 	'panel.transcript.latest': 'Neueste',
 	'panel.meter.off': '{label}: aus',
+	'panel.prepare': 'Vorbereiten',
+	'panel.prepare.title': 'Vor dem Termin: liest alles zum Gegenüber und schreibt ein Briefing',
+	'panel.idle.prepare': 'Oder bereite den Termin vorher vor.',
+	'panel.summary': 'Protokoll',
+	'panel.summary.switch': 'Protokoll schreiben',
+	'panel.summary.switch.title': 'Nach dem Meeting ein Protokoll schreiben, nur auf diesem Gerät. Aus, wenn das Meeting schon anders mitgeschrieben wird',
+	'panel.summary.saved': 'Gespeichert neben der Mitschrift, im Ordner Protokolle',
+	'meeting.summary': 'Protokoll schreiben',
+	'meeting.summary.hint': 'Nach dem Meeting: Themen, Entscheidungen, Aufgaben, Offenes. Bleibt auf diesem Gerät, im Panel zum Kopieren. Aus, wenn das Meeting schon anders mitgeschrieben wird',
+	'panel.brief': 'Vorbereitung',
+	'panel.brief.preparing': 'Wird vorbereitet …',
+	'panel.brief.failed': 'Vorbereitung ging nicht',
+	'panel.followup': 'Nachbereitung',
+	'panel.followup.hint': 'Nichts wird geschrieben, bevor du „Übernehmen“ klickst.',
+	'panel.proposal.apply': 'Übernehmen',
+	'panel.proposal.dismiss': 'Verwerfen',
+	'panel.proposal.applying': 'Wird übernommen …',
+	'panel.proposal.done': 'Übernommen',
+	'panel.proposal.dismissed': 'Verworfen',
+	'panel.proposal.failed': 'Ging nicht',
+	'panel.proposal.open': 'Öffnen',
+	'panel.proposal.undo': 'Zurückholen',
 
 	// Times (time.ts)
 	'time.today': 'Heute',
@@ -303,6 +334,10 @@ export const en: Record<Key, string> = {
 	'general.ui_language.auto': 'Like the system',
 	'general.ui_language.de': 'Deutsch',
 	'general.ui_language.en': 'English',
+	'general.appearance': 'Appearance',
+	'general.appearance.auto': 'Like the system',
+	'general.appearance.light': 'Light',
+	'general.appearance.dark': 'Dark',
 	'general.bar': 'Bar at the bottom of the screen',
 	'general.bar.hint': 'Dictate, Souffleur and Settings in one click; shows when the Souffleur is running',
 	'general.login': 'Start at login',
@@ -461,7 +496,12 @@ export const en: Record<Key, string> = {
 		'What the Mac plays, i.e. the others on the call. macOS asks for “System Audio Recording” the first time',
 	'meeting.agent': 'Agent',
 	'meeting.model': 'Model',
-	'meeting.model.hint': 'Sonnet is good and fast, Haiku the fastest, Opus thorough but slower',
+	'meeting.model.hint': 'Sonnet is good and fast, Haiku the fastest, Opus thorough but slower. Local: your own model, nothing goes to Claude',
+	'meeting.model.local': 'Local',
+	'meeting.local': 'Local model',
+	'meeting.local.hint': 'The model’s name and the server’s address (Ollama or another with Anthropic’s Messages API). Also used for the preparation',
+	'meeting.local.model': 'Model',
+	'meeting.local.url': 'Address',
 	'meeting.instructions': 'Additional instructions',
 	'meeting.instructions.hint':
 		'Added to its instructions, such as what the meeting is about or which language it answers in',
@@ -506,6 +546,28 @@ export const en: Record<Key, string> = {
 	'panel.transcript.none': 'Nothing said yet.',
 	'panel.transcript.latest': 'Latest',
 	'panel.meter.off': '{label}: off',
+	'panel.prepare': 'Prepare',
+	'panel.prepare.title': 'Before the meeting: reads up on the other side and writes a briefing',
+	'panel.idle.prepare': 'Or prepare the meeting beforehand.',
+	'panel.summary': 'Minutes',
+	'panel.summary.switch': 'Write minutes',
+	'panel.summary.switch.title': 'Write minutes after the meeting, on this computer only. Off when the meeting is already recorded elsewhere',
+	'panel.summary.saved': 'Saved beside the transcript, in the Minutes folder',
+	'meeting.summary': 'Write minutes',
+	'meeting.summary.hint': 'After the meeting: topics, decisions, tasks, open points. Stays on this computer, to copy from the panel. Off when the meeting is already recorded elsewhere',
+	'panel.brief': 'Briefing',
+	'panel.brief.preparing': 'Preparing…',
+	'panel.brief.failed': 'Preparation failed',
+	'panel.followup': 'Follow-up',
+	'panel.followup.hint': 'Nothing is written until you click “Apply”.',
+	'panel.proposal.apply': 'Apply',
+	'panel.proposal.dismiss': 'Dismiss',
+	'panel.proposal.applying': 'Applying…',
+	'panel.proposal.done': 'Applied',
+	'panel.proposal.dismissed': 'Dismissed',
+	'panel.proposal.failed': 'Failed',
+	'panel.proposal.open': 'Open',
+	'panel.proposal.undo': 'Bring back',
 
 	'time.today': 'Today',
 	'time.yesterday': 'Yesterday',
@@ -641,4 +703,14 @@ export function translate(
 /** The locale for Intl / toLocaleString. */
 export function locale(lang: Lang): string {
 	return lang === 'en' ? 'en-US' : 'de-DE';
+}
+
+/** The Souffleur in `text` called `name` (the profile's), without article: "Starte den Souffleur"
+ *  → "Starte Prompter", "the Souffleur" → "Prompter". The same rule as `text::rename` in the app. */
+export function rename(text: string, name: string): string {
+	if (!name || name === 'Souffleur') return text;
+	return text
+		.replace(/\b(Der|Den|The|der|den|dem|the) Souffleur\b/g, name)
+		.replace(/\bdes Souffleurs\b/g, name)
+		.replaceAll('Souffleur', name);
 }

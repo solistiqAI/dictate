@@ -28,15 +28,25 @@ use serde_json::{Value, json};
 
 use crate::asr::{self, Asr};
 use crate::audio::{Clip, MODEL_RATE, Recorder, resample};
+use crate::brief::{self, BriefSlot};
 use crate::config::Config;
 use crate::platform::speakers::Embedder;
-use crate::protocol::{MeetingCard, MeetingLine, MeetingStatus};
+use crate::protocol::{MeetingBrief, MeetingCard, MeetingLine, MeetingStatus};
 use crate::replace::Corrector;
 use crate::speakers::Speakers;
 
 const PROMPT: &str = include_str!("meeting-prompt.txt");
 /// After the meeting: "Das Wichtigste" once more, over the whole transcript.
 const FINAL_PROMPT: &str = include_str!("meeting-final-prompt.txt");
+const SUMMARY_PROMPT: &str = include_str!("meeting-summary-prompt.txt");
+
+/// Whether the meeting that ends next writes minutes (`meeting_summary`): read when it ends, so a
+/// switch flipped during the meeting counts.
+static WRITE_SUMMARY: AtomicBool = AtomicBool::new(false);
+
+pub fn set_write_summary(on: bool) {
+    WRITE_SUMMARY.store(on, Ordering::SeqCst);
+}
 /// How long the final pass may take before the meeting's list stays as it was.
 const FINAL_TIMEOUT: Duration = Duration::from_secs(120);
 /// The first message, before anyone speaks: load the tools a lookup needs most (the profile's
@@ -62,6 +72,31 @@ fn warmup(tools: &[String], now: &str) -> String {
          weiter und antworte nur mit -"
     )
 }
+/// The first message when a briefing was made before: it stands in for the calendar lookup.
+fn warmup_with_brief(tools: &[String], now: &str, brief: &str) -> String {
+    let load = if tools.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Lade zuerst mit ToolSearch die Werkzeuge, die du am häufigsten brauchst (select:{}).",
+            tools.join(",")
+        )
+    };
+    format!(
+        "Das Meeting beginnt gleich, jetzt ist {now}.{load} Vorbereitet ist es schon, das ist die \
+         Vorbereitung (nimm sie als Kontext, such den Termin nicht noch einmal, gib sie nicht als \
+         Karte wieder):\n\n{brief}\n\nAntworte nur mit -"
+    )
+}
+
+/// A briefing that came in while the meeting runs: context for the agent, no answer.
+fn brief_message(brief: &str) -> String {
+    format!(
+        "[Vorbereitung] Die Vorbereitung für dieses Meeting ist fertig. Nimm sie als Kontext, gib \
+         sie nicht als Karte wieder, antworte nur mit -\n\n{brief}"
+    )
+}
+
 /// How often the sources are read, levels sent, live text refreshed.
 const TICK: Duration = Duration::from_millis(100);
 const STATUS_EVERY: Duration = Duration::from_millis(250);
@@ -83,15 +118,11 @@ fn feed_now(words: usize, asked: bool, paused: Duration) -> bool {
         || paused >= FEED_LONG_PAUSE
 }
 
-// Read access to the profile's `souffleur.allowed_tools` goes without asking: the meeting is
-// live, a permission check per lookup costs seconds. Everything else follows the user's own
-// Claude Code settings.
-//
-// Read-only is only asked for in the prompt for now (thomas, 2026-11-03: the feature is still being
-// discussed). Harder would be `--permission-mode dontAsk` with an allowlist of the read tools only
-// (search_*, get_*, list_*, read_*, `Bash(gh … view/list/search)`), so a write fails whatever
-// the model does — worth it before others use it, and because people in the meeting speak into
-// the agent's input.
+// The profile's `souffleur.allowed_tools` run without asking: the meeting is live, a permission
+// check per lookup costs seconds. Everything else is refused (`--permission-mode dontAsk`), so
+// read-only holds whatever the model does when the profile lists only read tools (`search_*`,
+// `get_*`, `list_*`, `read_*` of each server rather than the whole `mcp__<server>`): people in
+// the meeting speak into the agent's input. The prompt asks for read-only too.
 #[derive(Debug)]
 pub enum Update {
     Line(MeetingLine),
@@ -99,6 +130,18 @@ pub enum Update {
     Status(MeetingStatus),
     /// "Das Wichtigste": the agent's new list of the meeting's key facts.
     Highlights(Vec<String>),
+    /// The briefing (preparation), new or changed; None: thrown away.
+    Brief(Option<MeetingBrief>),
+    /// After the meeting: what the agent proposes to record (replaces any before).
+    Proposals(Vec<brief::Proposal>),
+    /// After the meeting: its minutes (Markdown), also saved beside the transcript.
+    Summary(String),
+    /// A proposal was applied (`ok`, the link) or failed (the reason).
+    Applied {
+        id: usize,
+        ok: bool,
+        result: String,
+    },
     /// The meeting stopped: the reason when it was not asked to, and what "Fortsetzen" needs.
     Ended {
         problem: Option<String>,
@@ -133,6 +176,8 @@ pub struct Setup {
     pub replay: Option<PathBuf>,
     /// "Fortsetzen": the meeting before goes on (same transcript, same agent).
     pub resume: Option<Resume>,
+    /// The briefing, made before or while the meeting starts; the agent gets it once it is ready.
+    pub brief: BriefSlot,
 }
 
 /// A running meeting; dropping it stops it.
@@ -274,7 +319,7 @@ pub fn start(setup: Setup, sink: Sink) -> Handle {
 }
 
 /// Unix seconds with fraction.
-fn now() -> f64 {
+pub(crate) fn now() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
@@ -608,12 +653,18 @@ pub fn activity(tool: &str, input: &Value) -> String {
     match server {
         Some("crm") => pick("Sucht im CRM", "Searching the CRM").into(),
         Some("notion") => pick("Sucht in Notion", "Searching Notion").into(),
-        Some(s) if s.contains("Slack") => pick("Sucht in Slack", "Searching Slack").into(),
-        Some(s) if s.contains("Gmail") => pick("Sucht in Gmail", "Searching Gmail").into(),
-        Some(s) if s.contains("Calendar") => {
+        Some(s) if s.to_lowercase().contains("slack") => {
+            pick("Sucht in Slack", "Searching Slack").into()
+        }
+        Some(s) if s.to_lowercase().contains("gmail") => {
+            pick("Sucht in Gmail", "Searching Gmail").into()
+        }
+        Some(s) if s.to_lowercase().contains("calendar") => {
             pick("Schaut in den Kalender", "Checking the calendar").into()
         }
-        Some(s) if s.contains("Google") => pick("Sucht in Drive", "Searching Drive").into(),
+        Some(s) if s.contains("Google") || s == "drive" || s == "docs" || s == "sheets" => {
+            pick("Sucht in Drive", "Searching Drive").into()
+        }
         Some(s) => format!(
             "{} {}",
             pick("Fragt", "Asking"),
@@ -755,6 +806,24 @@ impl Transcript {
         self.write(&text);
     }
 
+    /// The briefing, where the agent got it.
+    fn brief(&mut self, brief: &MeetingBrief) {
+        let mut text = format!(
+            "> **{}:** {}\n>\n",
+            crate::text::pick("Vorbereitung", "Briefing"),
+            brief.title
+        );
+        for s in &brief.sections {
+            text.push_str(&format!("> ### {}\n", s.heading));
+            for l in s.body.lines() {
+                text.push_str(&format!("> {l}\n"));
+            }
+            text.push_str(">\n");
+        }
+        text.push('\n');
+        self.write(&text);
+    }
+
     /// At the end of the file: the last "Das Wichtigste".
     fn highlights(&mut self, list: &[String]) {
         if list.is_empty() {
@@ -872,6 +941,8 @@ fn tidy_lines(text: &str, clean: impl FnOnce(&[String]) -> Vec<String>) -> (Stri
 
 enum Turn {
     Warmup,
+    /// The briefing handed over mid-meeting: context, no card.
+    Brief,
     Listen,
     Ask {
         card: usize,
@@ -957,7 +1028,7 @@ pub fn agent_path() -> std::ffi::OsString {
     std::env::join_paths(dirs).unwrap_or_default()
 }
 
-fn agent_folder(config: &Config) -> PathBuf {
+pub(crate) fn agent_folder(config: &Config) -> PathBuf {
     crate::profile::current().agent_folder(&config.meeting_folder)
 }
 
@@ -1019,7 +1090,9 @@ impl Agent {
                 "stream-json",
             ])
             .args(["--verbose", "--include-partial-messages"])
-            .args(["--model", config.meeting_model.trim()])
+            .args(["--model", &config.model_name(&config.meeting_model)])
+            .envs(config.model_env(&config.meeting_model))
+            .args(["--permission-mode", "dontAsk"])
             .args(["--append-system-prompt", &prompt(config)])
             // Only the built-in tools it may use: the others' descriptions were a third of the
             // context every turn re-reads.
@@ -1168,7 +1241,7 @@ fn asked(shared: &Shared) -> Option<(usize, String, f64)> {
 fn draft(shared: &Shared, delta: &str) {
     let warmup = matches!(
         shared.turns.lock().unwrap().front(),
-        Some(Turn::Warmup) | None
+        Some(Turn::Warmup) | Some(Turn::Brief) | None
     );
     let ask = asked(shared);
     let mut draft = shared.draft.lock().unwrap();
@@ -1216,6 +1289,21 @@ fn draft(shared: &Shared, delta: &str) {
     }
 }
 
+/// A result event's tokens and cost for the log: "in 1200 + cache 30000 read / 0 written, out 80,
+/// $0.0123" (Claude Code reports the cost of the whole session so far in a long-running one).
+pub(crate) fn usage(event: &Value) -> String {
+    let u = &event["usage"];
+    let n = |key: &str| u[key].as_u64().unwrap_or_default();
+    format!(
+        "in {} + cache {} read / {} written, out {}, ${:.4}",
+        n("input_tokens"),
+        n("cache_read_input_tokens"),
+        n("cache_creation_input_tokens"),
+        n("output_tokens"),
+        event["total_cost_usd"].as_f64().unwrap_or_default()
+    )
+}
+
 fn finish_turn(shared: &Shared, event: &Value) {
     let turn = shared.turns.lock().unwrap().pop_front();
     let shown = std::mem::take(&mut shared.draft.lock().unwrap().ids);
@@ -1224,9 +1312,10 @@ fn finish_turn(shared: &Shared, event: &Value) {
     let failed = event["is_error"].as_bool().unwrap_or(false)
         || event["subtype"].as_str().is_some_and(|s| s != "success");
     eprintln!(
-        "souffleur agent: turn {:.1} s, {}",
+        "souffleur agent: turn {:.1} s, {}, {}",
         event["duration_ms"].as_f64().unwrap_or_default() / 1000.0,
-        if failed { "failed" } else { "ok" }
+        if failed { "failed" } else { "ok" },
+        usage(event)
     );
     let at = now();
     let mut ids = shown.into_iter();
@@ -1244,7 +1333,7 @@ fn finish_turn(shared: &Shared, event: &Value) {
     match turn {
         // The warm-up's card is the meeting from the calendar; key facts come from the meeting.
         Some(Turn::Warmup) => list = None,
-        None => {
+        Some(Turn::Brief) | None => {
             found.clear();
             list = None;
         }
@@ -1482,11 +1571,27 @@ fn run(
     let mut agent = match Agent::start(&config, shared.clone(), session.as_deref()) {
         Ok(mut agent) => {
             if session.is_none() {
+                let tools = crate::profile::current().souffleur.warmup_tools.clone();
+                let ready = {
+                    let mut slot = setup.brief.lock().unwrap();
+                    let ready = slot.ready().cloned();
+                    if ready.is_some() {
+                        slot.given = true;
+                    }
+                    ready
+                };
                 shared.turns.lock().unwrap().push_back(Turn::Warmup);
-                agent.send(&warmup(
-                    &crate::profile::current().souffleur.warmup_tools,
-                    &when(now()),
-                ))?;
+                match ready {
+                    Some(b) => {
+                        shared.transcript.lock().unwrap().brief(&b);
+                        agent.send(&warmup_with_brief(
+                            &tools,
+                            &when(now()),
+                            &brief::markdown(&b),
+                        ))?;
+                    }
+                    None => agent.send(&warmup(&tools, &when(now())))?,
+                }
             }
             Some(agent)
         }
@@ -1505,11 +1610,12 @@ fn run(
     }
     let mut asr = Asr::load(&model_dir)?;
     asr.set_language(&config.language);
+    let vocabulary = config.meeting_vocabulary();
     asr.set_boost(
-        &config.vocabulary(),
+        &vocabulary,
         config.boost_vocabulary.then_some(config.boost_weight),
     );
-    let corrector = Corrector::load(&setup.replacements, &config.vocabulary());
+    let corrector = Corrector::load(&setup.replacements, &vocabulary);
 
     let replay = setup.replay.is_some();
     let mut system = None;
@@ -1632,6 +1738,27 @@ fn run(
             shared.status(|s| s.agent = "thinking".into());
         }
 
+        // A briefing that got ready while the meeting runs: once, when the agent is free.
+        if let Some(agent) = &mut agent
+            && !shared.busy()
+        {
+            let ready = {
+                let mut slot = setup.brief.lock().unwrap();
+                match slot.ready().cloned() {
+                    Some(b) if !slot.given => {
+                        slot.given = true;
+                        Some(b)
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(b) = ready {
+                shared.transcript.lock().unwrap().brief(&b);
+                shared.turns.lock().unwrap().push_back(Turn::Brief);
+                agent.send(&brief_message(&brief::markdown(&b)))?;
+            }
+        }
+
         // Said lines go once the agent is free and someone paused (or asked something).
         if let Some(agent) = &mut agent
             && !lines.unsent.is_empty()
@@ -1714,6 +1841,36 @@ fn run(
             }
             Ok(None) => eprintln!("souffleur: nothing to keep at the end"),
             Err(e) => eprintln!("souffleur: key facts at the end: {e:#}"),
+        }
+        if WRITE_SUMMARY.load(Ordering::SeqCst) {
+            shared.status(|s| {
+                s.activity = crate::text::pick("Protokoll", "Minutes").into();
+            });
+            match summary(&config, &transcript) {
+                Ok(Some(text)) => {
+                    match save_summary(&path, &text) {
+                        Ok(saved) => eprintln!("souffleur: minutes in {}", saved.display()),
+                        Err(e) => eprintln!("souffleur: minutes not saved: {e:#}"),
+                    }
+                    sink(Update::Summary(text));
+                }
+                Ok(None) => eprintln!("souffleur: no minutes, nothing worth writing down"),
+                Err(e) => eprintln!("souffleur: minutes: {e:#}"),
+            }
+        }
+        let souffleur = crate::profile::current().souffleur.clone();
+        if !souffleur.follow_up_prompt.trim().is_empty() && !souffleur.follow_up_tools.is_empty() {
+            shared.status(|s| {
+                s.activity = crate::text::pick("Nachbereitung", "Follow-up").into();
+            });
+            let given = setup.brief.lock().unwrap().ready().cloned();
+            match brief::follow_up(&config, &transcript, given.as_ref(), &list) {
+                Ok(proposals) => {
+                    eprintln!("souffleur: {} proposals", proposals.len());
+                    sink(Update::Proposals(proposals));
+                }
+                Err(e) => eprintln!("souffleur: follow-up: {e:#}"),
+            }
         }
         shared.status(|s| {
             s.agent = "off".into();
@@ -1844,7 +2001,7 @@ pub fn label_recording(file: &Path, truth: Option<&Path>, mut speakers: Speakers
 }
 
 /// Now, for the agent: "Donnerstag, 12.11.2026, 11:05 (UTC+01:00)".
-fn when(unix: f64) -> String {
+pub(crate) fn when(unix: f64) -> String {
     let (y, mo, d, h, mi) = local(unix);
     let days = days_from_civil(y, mo, d);
     let weekday = crate::text::pick(
@@ -1896,7 +2053,6 @@ fn final_highlights(
     transcript: &str,
     list: &[String],
 ) -> Result<Option<Vec<String>>> {
-    let binary = claude_binary().context("Claude Code not found")?;
     let language = crate::text::pick("German", "English");
     let mut input = FINAL_PROMPT
         .replace("{language}", language)
@@ -1910,10 +2066,19 @@ fn final_highlights(
             input.push_str(&format!("- {l}\n"));
         }
     }
+    let out = ask_without_tools(config, input)?;
+    Ok(final_list(&out))
+}
+
+/// One `claude -p` without tools on `input` (the final passes): its answer, at most
+/// FINAL_TIMEOUT.
+fn ask_without_tools(config: &Config, input: String) -> Result<String> {
+    let binary = claude_binary().context("Claude Code not found")?;
     let mut child = Command::new(&binary)
         .args(["-p", "--output-format", "text", "--no-session-persistence"])
         .args(["--tools", ""])
-        .args(["--model", config.meeting_model.trim()])
+        .args(["--model", &config.model_name(&config.meeting_model)])
+        .envs(config.model_env(&config.meeting_model))
         .current_dir(std::env::temp_dir())
         .env("PATH", agent_path())
         .env("MAX_THINKING_TOKENS", "0")
@@ -1950,7 +2115,54 @@ fn final_highlights(
         "claude: {}",
         out.lines().last().unwrap_or("failed")
     );
-    Ok(final_list(&out))
+    Ok(out)
+}
+
+/// The minutes of the meeting (`meeting-summary-prompt.txt`); None when it had nothing to keep.
+fn summary(config: &Config, transcript: &str) -> Result<Option<String>> {
+    let (title, topics, decisions, tasks, open) = crate::text::pick(
+        ("Protokoll", "Themen", "Entscheidungen", "Aufgaben", "Offen"),
+        ("Minutes", "Topics", "Decisions", "Tasks", "Open"),
+    );
+    let mut input = SUMMARY_PROMPT
+        .replace("{language}", crate::text::pick("German", "English"))
+        .replace("{title}", title)
+        .replace("{topics}", topics)
+        .replace("{decisions}", decisions)
+        .replace("{tasks}", tasks)
+        .replace("{open}", open);
+    input.push_str("\n<transcript>\n");
+    input.push_str(without_closing_highlights(transcript).trim());
+    input.push_str("\n</transcript>\n");
+    Ok(summary_text(&ask_without_tools(config, input)?))
+}
+
+/// The summary pass's answer, trimmed; None for "-" or nothing.
+fn summary_text(answer: &str) -> Option<String> {
+    let text = answer.trim();
+    (!text.is_empty() && text != "-").then(|| text.to_string())
+}
+
+/// Where a meeting's minutes go: `Protokolle/` beside its transcript, same name (the folder is
+/// not listed as meetings).
+pub fn summary_path(transcript: &Path) -> PathBuf {
+    let dir = transcript.parent().unwrap_or(Path::new("."));
+    dir.join(crate::text::pick("Protokolle", "Minutes"))
+        .join(transcript.file_name().unwrap_or_default())
+}
+
+fn save_summary(transcript: &Path, text: &str) -> Result<PathBuf> {
+    let path = summary_path(transcript);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let name = transcript
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    std::fs::write(&path, format!("# {name}\n\n{}\n", text.trim()))?;
+    Ok(path)
 }
 
 /// The final pass's answer: the list under the heading, `None` for "-" or no list.
@@ -2078,6 +2290,32 @@ fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minutes_go_beside_the_transcript_and_are_not_a_meeting() {
+        assert_eq!(summary_text("  -  "), None);
+        assert_eq!(summary_text(""), None);
+        assert_eq!(
+            summary_text("\n## Themen\n**Budget** war offen.\n").as_deref(),
+            Some("## Themen\n**Budget** war offen.")
+        );
+        let dir = std::env::temp_dir().join(format!("dictate-minutes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let transcript = dir.join("2026-12-08 1000.md");
+        std::fs::write(&transcript, "# Meeting\n\n**10:00 Ich:** Hallo.\n").unwrap();
+        let saved = save_summary(&transcript, "## Themen\n**Budget** war offen.").unwrap();
+        assert_eq!(saved, summary_path(&transcript));
+        assert_eq!(saved.file_name(), transcript.file_name());
+        let text = std::fs::read_to_string(&saved).unwrap();
+        assert!(text.starts_with("# 2026-12-08 1000\n\n## Themen"));
+        assert_eq!(saved_names(&dir), ["2026-12-08 1000"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn saved_names(dir: &Path) -> Vec<String> {
+        saved(dir).into_iter().map(|s| s.name).collect()
+    }
 
     #[test]
     fn tidying_a_transcript_touches_only_spoken_lines() {

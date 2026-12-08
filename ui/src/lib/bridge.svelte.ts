@@ -3,6 +3,7 @@
 
 import { i18n } from './i18n.svelte.ts';
 import { applyMeeting, isMeetingEvent } from './meeting.ts';
+import { setAppearance } from './theme.ts';
 import type { Page } from './pages.ts';
 import type { Event, Meeting, Request, State } from './protocol.ts';
 
@@ -48,13 +49,18 @@ function receive(event: Event) {
 		app.state = event.state;
 		i18n.lang = event.state.lang;
 		i18n.platform = event.state.platform;
+		i18n.souffleur = event.state.souffleur;
+		setAppearance(event.state.config.appearance);
 		document.documentElement.lang = event.state.lang;
 	}
 	if (event.type === 'show') {
 		app.page = event.page;
 		app.open = event.entry;
 	}
-	if (isMeetingEvent(event)) app.meeting = applyMeeting(app.meeting, event);
+	if (isMeetingEvent(event)) {
+		app.meeting = applyMeeting(app.meeting, event);
+		if (app.meeting?.name) i18n.souffleur = app.meeting.name;
+	}
 	if (event.type === 'note') {
 		app.note = event.text;
 		clearTimeout(noteTimer);

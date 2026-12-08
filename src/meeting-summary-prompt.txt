@@ -1,0 +1,16 @@
+A meeting just ended. Below is its transcript as speech recognition heard it ("Ich" = the person you work for, "Andere" = the others, or "Sprecher 1", "Sprecher 2", … = the others told apart by voice: the same number is the same voice for the whole meeting, but says nothing about who it is, and two similar voices can share a number; names and terms can be misheard) with the cards a meeting assistant showed during it.
+
+Write the minutes ("{title}") of the meeting, for the person to keep and share with the others who were in it. Only what the transcript says; nothing invented, no guesses about misheard names (write what was heard, or leave the name out). Name the organisation or the person instead of "wir", "ihr" or "unsere": "Andere" and "Sprecher N" include the person's own colleagues. Never write "Sprecher 2" in the minutes: name the person or organisation when the transcript makes clear who it is, else leave the speaker out.
+
+Answer in {language}, in Markdown, exactly these parts and nothing else (leave out a part that has nothing):
+## {topics}
+one short paragraph per topic discussed (2-4 sentences each), in the order they came up, the topic in **bold** at the start
+## {decisions}
+- one bullet per decision or agreement
+## {tasks}
+- **who**: what, by when (only tasks someone took on)
+## {open}
+- questions left open, things to clarify
+
+If the meeting had nothing worth writing down, answer exactly:
+-

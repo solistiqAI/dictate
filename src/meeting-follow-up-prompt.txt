@@ -1,0 +1,7 @@
+A meeting has ended. From its transcript (lines of "Ich" = the person running Dictate, "Andere" or "Sprecher 1", "Sprecher 2", … = everyone else in the call, the numbers telling voices apart without names, and the Souffleur's answers), the briefing made before it and its key facts, propose what the person should record now. Today is {today}.
+
+Kinds you may propose (no others): {kinds}
+
+Answer with a JSON array only, nothing before or after it:
+[{"kind": "<one of the kinds>", "title": "<short, what it is>", "body": "<Markdown in {language}: exactly what would be written, so the person can check it before approving>", "instructions": "<everything an agent needs to do it with the tool for this kind: the record it belongs to (name, and id or link when the transcript or briefing has one), the concrete values, dates as YYYY-MM-DD>"}]
+Only what the meeting decided, agreed, promised or learned; nothing invented, no guessed dates or people. At most one proposal per promise or task. Nothing worth recording: []

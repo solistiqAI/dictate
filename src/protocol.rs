@@ -28,7 +28,7 @@ pub enum Request {
         learn: Vec<PageCandidate>,
     },
     Config {
-        config: PageConfig,
+        config: Box<PageConfig>,
     },
     Words {
         words: Vec<String>,
@@ -59,6 +59,15 @@ pub enum Request {
     /// A question typed in the side panel, straight to the agent.
     AskMeeting {
         text: String,
+    },
+    /// The briefing before a meeting (the profile's `prepare_prompt`); shows the side panel.
+    PrepareMeeting,
+    /// After a meeting: write this proposal (only its kind's tool), or set it aside.
+    ApplyProposal {
+        id: usize,
+    },
+    DismissProposal {
+        id: usize,
     },
     /// Shows the side panel (the meeting does not have to run).
     OpenPanel,
@@ -128,6 +137,18 @@ pub enum Event {
     MeetingHighlights {
         highlights: Vec<String>,
     },
+    /// The briefing, new or changed (None: gone).
+    MeetingBrief {
+        brief: Option<MeetingBrief>,
+    },
+    /// The minutes after the meeting (Markdown; "" = none).
+    MeetingSummary {
+        summary: String,
+    },
+    /// A proposal after the meeting, new or changed (same id).
+    MeetingProposal {
+        proposal: MeetingProposal,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -144,6 +165,55 @@ pub struct MeetingView {
     /// Stopped, and it can go on ("Fortsetzen").
     #[serde(default)]
     pub resumable: bool,
+    /// What the profile calls the Souffleur; "" = "Souffleur".
+    #[serde(default)]
+    pub name: String,
+    /// The profile has a `prepare_prompt`: the panel offers "Vorbereiten".
+    #[serde(default)]
+    pub can_prepare: bool,
+    /// The briefing before the meeting, if one was made.
+    #[serde(default)]
+    pub brief: Option<MeetingBrief>,
+    /// After the meeting: what the agent proposes to record.
+    #[serde(default)]
+    pub proposals: Vec<MeetingProposal>,
+    /// After the meeting: its minutes, when the setting asks for them (Markdown).
+    #[serde(default)]
+    pub summary: String,
+}
+
+/// The briefing: a separate agent run before or at the start of the meeting.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MeetingBrief {
+    /// preparing | ready | failed
+    pub state: String,
+    /// What meeting, with whom, when.
+    pub title: String,
+    /// While preparing: what it reads now; when failed: why.
+    pub activity: String,
+    pub sections: Vec<MeetingBriefSection>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MeetingBriefSection {
+    pub heading: String,
+    /// Markdown.
+    pub body: String,
+}
+
+/// One thing to record after the meeting; nothing is written before the person applies it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MeetingProposal {
+    pub id: usize,
+    /// The profile's kind ("Notiz", "Aufgabe" …).
+    pub kind: String,
+    pub title: String,
+    /// Markdown: what would be written.
+    pub body: String,
+    /// open | applying | done | dismissed | failed
+    pub state: String,
+    /// When done: a link to what was made; when failed: why.
+    pub result: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -220,6 +290,9 @@ pub struct PageState {
     /// The profile's name beside the wordmark ("dictate / SOLISTIQ"); empty = none.
     #[serde(default)]
     pub profile: String,
+    /// What the profile calls the Souffleur ("Prompter"); empty = "Souffleur".
+    #[serde(default)]
+    pub souffleur: String,
     /// The OS the app runs on ([`platform`]): the page names keys and system settings after it.
     pub platform: String,
     /// Linux without a tray (`linux::Tray::Missing`): the window stands in for the menu and
@@ -248,6 +321,9 @@ pub struct PageConfig {
     pub language: String,
     /// Language of the window, menus and Souffleur ("auto", "de", "en").
     pub ui_language: String,
+    /// Light or dark windows ("auto" = like the system, "light", "dark").
+    #[serde(default)]
+    pub appearance: String,
     /// Chosen microphone name, "" = the Mac's default.
     pub microphone: String,
     pub sounds: String,
@@ -268,6 +344,14 @@ pub struct PageConfig {
     pub meeting_system_audio: bool,
     pub meeting_model: String,
     pub meeting_instructions: String,
+    /// Minutes after each meeting ("Protokoll"), local only.
+    #[serde(default)]
+    pub meeting_summary: bool,
+    /// `meeting_model = "local"`: the model's name and the server it answers on.
+    #[serde(default)]
+    pub local_model: String,
+    #[serde(default)]
+    pub local_url: String,
 }
 
 impl PageConfig {
@@ -277,6 +361,7 @@ impl PageConfig {
             model: config.model.clone(),
             language: config.language.clone(),
             ui_language: config.ui_language.clone(),
+            appearance: config.appearance.clone(),
             microphone: config.microphone.clone(),
             sounds: config.sounds.clone(),
             pause_media: config.pause_media,
@@ -292,6 +377,9 @@ impl PageConfig {
             meeting_system_audio: config.meeting_system_audio,
             meeting_model: config.meeting_model.clone(),
             meeting_instructions: config.meeting_instructions.clone(),
+            meeting_summary: config.meeting_summary,
+            local_model: config.local_model.clone(),
+            local_url: config.local_url.clone(),
         }
     }
 
@@ -302,6 +390,11 @@ impl PageConfig {
             model: self.model.clone(),
             language: self.language.clone(),
             ui_language: self.ui_language.clone(),
+            appearance: if self.appearance.is_empty() {
+                base.appearance.clone()
+            } else {
+                self.appearance.clone()
+            },
             microphone: self.microphone.clone(),
             sounds: self.sounds.clone(),
             pause_media: self.pause_media,
@@ -316,6 +409,13 @@ impl PageConfig {
             meeting_system_audio: self.meeting_system_audio,
             meeting_model: self.meeting_model.clone(),
             meeting_instructions: self.meeting_instructions.clone(),
+            meeting_summary: self.meeting_summary,
+            local_model: self.local_model.clone(),
+            local_url: if self.local_url.trim().is_empty() {
+                base.local_url.clone()
+            } else {
+                self.local_url.clone()
+            },
             ..base.clone()
         }
     }

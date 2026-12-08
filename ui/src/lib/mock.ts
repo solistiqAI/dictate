@@ -2,6 +2,8 @@
 // stand-ins for what the Rust side computes (changed words, dictionary test, trigger capture).
 // Query flags: ?perm=ok hides the missing-permission banner, ?empty=1 starts without history,
 // ?mock=meeting starts with a Souffleur meeting under way (lines and answers, for screenshots),
+// ?mock=sales a sales call with a briefing before ("Vorbereiten"), objection cards and proposals
+// after it (?name=… names the Souffleur as a profile would),
 // ?system=silent|off|problem shows that state of the Mac's sound, ?lang=de|en the page's language
 // (else as the setting says, "auto" = the browser's), ?report=none a profile without a report
 // target (no report switch), ?platform=windows|linux the app on that OS (key names, its default
@@ -61,6 +63,7 @@ function initialState(): State {
 			model: mac ? 'parakeet-ultra-coreml' : 'parakeet-ultra',
 			language: 'auto',
 			ui_language: (['de', 'en'] as const).find((l) => l === params.get('lang')) ?? 'auto',
+			appearance: 'auto',
 			microphone: '',
 			sounds: 'leise',
 			pause_media: true,
@@ -75,7 +78,10 @@ function initialState(): State {
 			meeting_microphone: '',
 			meeting_system_audio: true,
 			meeting_model: 'sonnet',
-			meeting_instructions: ''
+			meeting_instructions: '',
+			meeting_summary: false,
+			local_model: '',
+			local_url: 'http://localhost:11434'
 		},
 		words: [
 			...DEFAULT_WORDS.map((word) => ({ word, source: 'default' as const })),
@@ -105,6 +111,7 @@ function initialState(): State {
 		lang: 'de',
 		report_target: params.get('report') === 'none' ? null : 'example-org/dictate#7',
 		profile: params.get('report') === 'none' ? '' : 'Example',
+		souffleur: params.get('name') ?? '',
 		platform,
 		// Only the Linux app looks for a tray (linux::Tray); macOS and Windows always have one.
 		no_tray: platform === 'linux' && params.get('mock') === 'notray'
@@ -174,7 +181,11 @@ export function createMock(receive: (event: Event) => void): (request: Request) 
 		});
 	const note = (key: Key, params?: Record<string, string | number>) => receive({ type: 'note', text: say(key, params) });
 	const later = (ms: number, fn: () => void) => setTimeout(fn, ms);
-	const meeting = createMeeting(receive, () => state.config.meeting_system_audio);
+	const meeting = createMeeting(
+		receive,
+		() => state.config.meeting_system_audio,
+		() => state.config.meeting_summary
+	);
 
 	return (request) => {
 		switch (request.type) {
@@ -191,6 +202,12 @@ export function createMock(receive: (event: Event) => void): (request: Request) 
 				return meeting.resume();
 			case 'ask_meeting':
 				return meeting.ask(request.text);
+			case 'prepare_meeting':
+				return meeting.prepare();
+			case 'apply_proposal':
+				return meeting.apply(request.id);
+			case 'dismiss_proposal':
+				return meeting.dismiss(request.id);
 			case 'open_panel': {
 				const theme = new URLSearchParams(location.search).get('theme');
 				// The panel's own mock starts from the URL: hand it the language set here.

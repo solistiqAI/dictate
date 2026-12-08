@@ -1,11 +1,16 @@
 <script lang="ts">
 	// The Souffleur's side panel (index.html?view=panel): its own narrow window next to the call.
 	import Icon from '../components/Icon.svelte';
+	import Brief from './Brief.svelte';
 	import Card from './Card.svelte';
 	import Highlights from './Highlights.svelte';
 	import Meter from './Meter.svelte';
+	import Proposals from './Proposals.svelte';
+	import Summary from './Summary.svelte';
+	import Toggle from '../components/Toggle.svelte';
+	import { setConfig } from '../lib/config.svelte.ts';
 	import Transcript from './Transcript.svelte';
-	import { send } from '../lib/bridge.svelte.ts';
+	import { app, send } from '../lib/bridge.svelte.ts';
 	import { t } from '../lib/i18n.svelte.ts';
 	import type { AgentPhase, Meeting } from '../lib/protocol.ts';
 	import { clock } from '../lib/now.svelte.ts';
@@ -62,6 +67,23 @@
 	const problem = $derived(phase !== 'problem' ? (status?.problem ?? '') : '');
 	const systemOff = $derived(!status || status.system_audio === 'off');
 
+	// The profile's name for the Souffleur ("" = the app's own).
+	const name = $derived(meeting?.name || 'Souffleur');
+	const brief = $derived(meeting?.brief ?? null);
+	const proposals = $derived(meeting?.proposals ?? []);
+	const summary = $derived(meeting?.summary ?? '');
+	// "Protokoll schreiben": the setting, switchable here before, during and after a meeting.
+	const config = $derived(app.state?.config ?? null);
+	// The briefing is open before the meeting and folds away once the first answer comes in
+	// (one click brings it back).
+	let showBrief = $state(true);
+	let hadCards = false;
+	$effect(() => {
+		const has = cards.length > 0;
+		if (has && !hadCards && running) showBrief = false;
+		hadCards = has;
+	});
+
 	let showTranscript = $state(true);
 	let showHighlights = $state(true);
 	const highlights = $derived(meeting?.highlights ?? []);
@@ -98,7 +120,7 @@
 			<div class="title" data-drag>
 				<!-- The window keeps macOS's buttons top left; in a browser (mock) stand-ins. -->
 				{#if !window.ipc}<span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>{/if}
-				<span class="name" data-drag>Souffleur</span>
+				<span class="name" data-drag>{name}</span>
 				{#if running && meeting?.started}
 					<span class="elapsed" data-drag>{elapsed(now - meeting.started)}</span>
 				{:else if meeting?.started}
@@ -155,10 +177,29 @@
 			{/if}
 			{#if problem}<p class="hint err">{problem}</p>{/if}
 		{/if}
+		{#if config}
+			<label class="minutes" title={t('panel.summary.switch.title')}>
+				<span>{t('panel.summary.switch')}</span>
+				<Toggle
+					label={t('panel.summary.switch')}
+					checked={config.meeting_summary}
+					onchange={(v) => config && setConfig(config, { meeting_summary: v })}
+				/>
+			</label>
+		{/if}
 	</header>
 
 	<!-- Between header and question field; scrolls as a whole only when the window is too short. -->
 	<div class="body">
+		{#if brief}
+			<Brief {brief} bind:open={showBrief} />
+		{/if}
+		{#if !running && summary}
+			<Summary {summary} />
+		{/if}
+		{#if !running && proposals.length}
+			<Proposals {proposals} />
+		{/if}
 		{#if highlights.length}
 			<Highlights items={highlights} bind:open={showHighlights} />
 		{/if}
@@ -191,6 +232,15 @@
 							<button type="button" class="btn primary big" onclick={() => send({ type: 'start_meeting' })}
 								>{t('panel.start')}</button
 							>
+							{#if meeting?.can_prepare && !brief}
+								<p class="muted or">{t('panel.idle.prepare')}</p>
+								<button
+									type="button"
+									class="btn"
+									title={t('panel.prepare.title')}
+									onclick={() => send({ type: 'prepare_meeting' })}>{t('panel.prepare')}</button
+								>
+							{/if}
 						{/if}
 					{/if}
 				</div>
@@ -231,6 +281,15 @@
 </div>
 
 <style>
+	.minutes {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		padding: 4px 14px 8px;
+		font-size: 12px;
+		color: var(--muted);
+	}
 	/* Header and question field stay put; only what is between them scrolls. */
 	.panel {
 		display: flex;
@@ -283,11 +342,16 @@
 		padding-left: 2px;
 	}
 	.name {
+		flex: none;
 		font-size: 15px;
 		font-weight: 650;
 		letter-spacing: -0.3px;
 	}
 	.elapsed {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 		font-size: 12px;
 		color: var(--muted);
 		font-variant-numeric: tabular-nums;
@@ -435,6 +499,10 @@
 	.empty p + p {
 		margin-top: 6px;
 		font-size: 12px;
+	}
+	.empty .or {
+		margin-top: 14px;
+		margin-bottom: 6px;
 	}
 	.big {
 		margin-top: 16px;

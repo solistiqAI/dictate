@@ -16,6 +16,7 @@
 				"model": "parakeet-ultra",
 				"language": "auto",
 				"ui_language": "auto",
+				"appearance": "auto",
 				"microphone": "",
 				"sounds": "leise",
 				"pause_media": true,
@@ -30,7 +31,10 @@
 				"meeting_microphone": "",
 				"meeting_system_audio": true,
 				"meeting_model": "sonnet",
-				"meeting_instructions": ""
+				"meeting_instructions": "",
+				"meeting_summary": false,
+				"local_model": "",
+				"local_url": "http://localhost:11434"
 			}
 		},
 		{ "type": "words", "words": ["SOLISTIQ", "Merge Request"] },
@@ -46,6 +50,9 @@
 		{ "type": "stop_meeting" },
 		{ "type": "resume_meeting" },
 		{ "type": "ask_meeting", "text": "Wann war der letzte Call mit Nordlicht?" },
+		{ "type": "prepare_meeting" },
+		{ "type": "apply_proposal", "id": 0 },
+		{ "type": "dismiss_proposal", "id": 1 },
 		{ "type": "open_panel" },
 		{ "type": "open_page", "page": "meeting" },
 		{ "type": "open_url", "url": "https://www.notion.so/abc" },
@@ -66,6 +73,7 @@
 					"model": "parakeet-ultra",
 					"language": "de",
 					"ui_language": "en",
+					"appearance": "dark",
 					"microphone": "Jabra Evolve2 65",
 					"sounds": "mittel",
 					"pause_media": false,
@@ -80,7 +88,10 @@
 					"meeting_microphone": "Jabra Evolve2 65",
 					"meeting_system_audio": false,
 					"meeting_model": "haiku",
-					"meeting_instructions": "Antworte auf Englisch."
+					"meeting_instructions": "Antworte auf Englisch.",
+					"meeting_summary": true,
+					"local_model": "gpt-oss:120b",
+					"local_url": "http://localhost:11434"
 				},
 				"words": [{ "word": "SOLISTIQ", "source": "default" }],
 				"replacements": [{ "heard": "deckläuen", "meant": "deployen" }],
@@ -98,6 +109,7 @@
 				"lang": "en",
 				"report_target": "example-org/dictate#7",
 				"profile": "Example",
+				"souffleur": "",
 				"platform": "linux",
 				"no_tray": true
 			}
@@ -143,7 +155,12 @@
 					"ending": false
 				},
 				"highlights": ["Nordlicht: Pilot läuft seit 12.10., **Go-live 1.12.**"],
-				"resumable": false
+				"resumable": false,
+				"name": "",
+				"can_prepare": false,
+				"brief": null,
+				"proposals": [],
+				"summary": ""
 			}
 		},
 		{ "type": "meeting_line", "line": { "id": 3, "who": "me", "at": 1793526500.0, "text": "Genau, und", "live": true } },
@@ -166,6 +183,30 @@
 		{
 			"type": "meeting_highlights",
 			"highlights": ["Nächster Termin: **5.11., 16 Uhr**", "Kontakt: Jana Vogt (BD)"]
+		},
+		{
+			"type": "meeting_brief",
+			"brief": {
+				"state": "ready",
+				"title": "Kennenlernen · Nordlicht · 14:00",
+				"activity": "",
+				"sections": [{ "heading": "Auf einen Blick", "body": "- Großhandel, **ERP: Example ERP**" }]
+			}
+		},
+		{
+			"type": "meeting_summary",
+			"summary": "## Themen\n**Budget** für 2027 besprochen.\n## Aufgaben\n- **Jana**: Zahlen schicken, bis **Fr**"
+		},
+		{
+			"type": "meeting_proposal",
+			"proposal": {
+				"id": 0,
+				"kind": "Aufgabe",
+				"title": "Datenexport an Nordlicht schicken",
+				"body": "Fällig **8.11.**",
+				"state": "done",
+				"result": "https://crm.example.com/tasks/9"
+			}
 		}
 	]
 }
