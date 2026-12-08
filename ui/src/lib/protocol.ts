@@ -73,6 +73,8 @@ export interface MeetingLine {
 	id: number;
 	/** "me" = the microphone, "others" = what the Mac plays. */
 	who: 'me' | 'others';
+	/** Which of the others ("Sprecher 2" = 2), once final and told apart; absent = "Andere". */
+	speaker?: number;
 	/** Unix seconds (with fraction) when the speech began. */
 	at: number;
 	text: string;

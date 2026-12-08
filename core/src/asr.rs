@@ -244,6 +244,21 @@ pub fn print_models() {
             dir.display()
         );
     }
+    // The Souffleur's "Sprecher 1, 2, …" (Core ML, so Macs only).
+    if cfg!(target_os = "macos") {
+        let bundle = crate::speakers::bundle();
+        let state = if crate::speakers::installed(&bundle) {
+            "installed"
+        } else {
+            "-"
+        };
+        println!(
+            "{:22} {state:10} WeSpeaker ResNet34 (Core ML), tells the Souffleur's speakers apart, 7 MB\n{:33}speakers · {}",
+            crate::speakers::MODEL,
+            "",
+            bundle.display()
+        );
+    }
     // The Linux build loads ONNX Runtime at run time: where from, or how to get it.
     if cfg!(target_os = "linux") {
         let (state, path) = match crate::onnxruntime::resolve() {
@@ -265,6 +280,9 @@ pub fn print_models() {
 pub fn download(name: &str) -> Result<PathBuf> {
     if name == crate::onnxruntime::NAME {
         return crate::onnxruntime::download();
+    }
+    if name == crate::speakers::MODEL {
+        return crate::speakers::download();
     }
     let Some(model) = find(name) else {
         bail!(

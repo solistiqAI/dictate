@@ -33,6 +33,7 @@ Dictate itself is MIT licensed (`LICENSE`). It includes or downloads the followi
 | [Cohere Transcribe](https://huggingface.co/CohereLabs/cohere-transcribe-03-2026), int8 by [onnx-community](https://huggingface.co/onnx-community/cohere-transcribe-03-2026-ONNX) | Apache-2.0 |
 | [Gemma 4 E4B](https://huggingface.co/google/gemma-4-E4B-it), GGUF by [lmstudio-community](https://huggingface.co/lmstudio-community/gemma-4-E4B-it-GGUF) | Apache-2.0 |
 | [PocketTTS](https://huggingface.co/kyutai/pocket-tts) (Kyutai) voices, fetched by FluidAudio | CC-BY-4.0 |
+| [WeSpeaker](https://github.com/wenet-e2e/wespeaker) VoxCeleb ResNet34-LM speaker embeddings (via [pyannote/wespeaker-voxceleb-resnet34-LM](https://huggingface.co/pyannote/wespeaker-voxceleb-resnet34-LM)), modified: Core ML conversion with 8-bit palettized weights by Fluid Inference ([`wespeaker_v2.mlmodelc`](https://huggingface.co/FluidInference/speaker-diarization-coreml)) | [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/) (attribution: WeSpeaker, pyannote, Fluid Inference) |
 
 The eval clips in `eval/clips/` are synthetic speech made with macOS system voices (`say`).
 

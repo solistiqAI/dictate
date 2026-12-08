@@ -1,4 +1,4 @@
-A meeting has ended. From its transcript (lines of "Ich" = the person running Dictate, "Andere" = everyone else in the call, and the Souffleur's answers), the briefing made before it and its key facts, propose what the person should record now. Today is {today}.
+A meeting has ended. From its transcript (lines of "Ich" = the person running Dictate, "Andere" or "Sprecher 1", "Sprecher 2", … = everyone else in the call, the numbers telling voices apart without names, and the Souffleur's answers), the briefing made before it and its key facts, propose what the person should record now. Today is {today}.
 
 Kinds you may propose (no others): {kinds}
 

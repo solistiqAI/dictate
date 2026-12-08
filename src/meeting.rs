@@ -1,7 +1,11 @@
 //! Souffleur: Dictate listens along in a meeting and an agent looks things up while people talk.
 //!
 //! Two sources: the microphone ("Ich", its own choice, `meeting_microphone`) and what the Mac plays
-//! ("Andere", the people in a call: `dictate-ane system-audio`, a Core Audio tap). Each source is
+//! ("Andere", the people in a call: `dictate-ane system-audio`, a Core Audio tap). The people on the
+//! Mac's sound are told apart by voice when the speaker model is installed (`dictate model download
+//! wespeaker-coreml`): "Sprecher 1", "Sprecher 2", … in the order they first speak, one embedding
+//! per utterance, clustered online (`core/src/speakers.rs`; a new number takes two utterances
+//! alike, so one odd line never becomes a speaker). Each source is
 //! cut into utterances at pauses ([`Segmenter`]); every utterance is transcribed by our own speech
 //! model instance (the dictation one stays free), shown live while it is spoken and final after
 //! the pause. Final lines go, batched, to one long-running Claude Code session
@@ -26,8 +30,10 @@ use crate::asr::{self, Asr};
 use crate::audio::{Clip, MODEL_RATE, Recorder, resample};
 use crate::brief::{self, BriefSlot};
 use crate::config::Config;
+use crate::platform::speakers::Embedder;
 use crate::protocol::{MeetingBrief, MeetingCard, MeetingLine, MeetingStatus};
 use crate::replace::Corrector;
+use crate::speakers::Speakers;
 
 const PROMPT: &str = include_str!("meeting-prompt.txt");
 /// After the meeting: "Das Wichtigste" once more, over the whole transcript.
@@ -154,6 +160,8 @@ pub struct Resume {
     pub lines: usize,
     pub cards: usize,
     pub started: f64,
+    /// The voices told apart so far: "Sprecher 2" stays the same person after "Fortsetzen".
+    pub speakers: Option<Speakers>,
 }
 
 pub type Sink = Arc<dyn Fn(Update) + Send + Sync>;
@@ -691,8 +699,23 @@ fn local(unix: f64) -> (i32, u32, u32, u32, u32) {
     crate::platform::local_time(unix)
 }
 
-fn who_label(who: &str) -> &'static str {
-    if who == "me" { "Ich" } else { "Andere" }
+/// "Ich", "Sprecher 2" (one of the others, told apart by voice) or "Andere".
+pub fn who_label(who: &str, speaker: Option<usize>) -> String {
+    match (who, speaker) {
+        ("me", _) => "Ich".into(),
+        (_, Some(n)) => format!("Sprecher {n}"),
+        _ => "Andere".into(),
+    }
+}
+
+/// The transcript's second line: what the labels mean.
+fn legend(speakers: bool) -> &'static str {
+    if speakers {
+        "Mitschrift des Souffleurs (Dictate). Ich = Mikrofon, Sprecher 1, 2, … = die Stimmen im Ton \
+         des Macs, nach Klang unterschieden (ohne Namen; Andere = nicht zugeordnet)."
+    } else {
+        "Mitschrift des Souffleurs (Dictate). Ich = Mikrofon, Andere = Ton des Macs."
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -704,7 +727,7 @@ struct Transcript {
 }
 
 impl Transcript {
-    fn create(folder: &Path, started: f64) -> Self {
+    fn create(folder: &Path, started: f64, speakers: bool) -> Self {
         let (y, mo, d, h, mi) = local(started);
         let path = folder.join(format!("{y}-{mo:02}-{d:02} {h:02}-{mi:02}.md"));
         let file = std::fs::create_dir_all(folder)
@@ -716,7 +739,8 @@ impl Transcript {
             path: path.clone(),
         };
         t.write(&format!(
-            "# Meeting {d:02}.{mo:02}.{y} {h:02}:{mi:02}\n\nMitschrift des Souffleurs (Dictate). Ich = Mikrofon, Andere = Ton des Macs.\n\n"
+            "# Meeting {d:02}.{mo:02}.{y} {h:02}:{mi:02}\n\n{}\n\n",
+            legend(speakers)
         ));
         if t.file.is_some() {
             eprintln!("souffleur: transcript {}", path.display());
@@ -759,7 +783,7 @@ impl Transcript {
         self.write(&format!(
             "**{} {}:** {}\n\n",
             clock(line.at),
-            who_label(&line.who),
+            who_label(&line.who, line.speaker),
             line.text
         ));
     }
@@ -1414,6 +1438,58 @@ struct Source {
     line: Option<usize>,
     live_at: Instant,
     live_text: String,
+    /// The others' voices, when the speaker model runs.
+    voices: Option<Voices>,
+}
+
+/// Telling the others apart: the embedding model (the Swift helper) and the voices so far.
+struct Voices {
+    embedder: Embedder,
+    speakers: Speakers,
+}
+
+impl Voices {
+    /// The speaker model, if it is installed and starts; `None` = the lines stay "Andere".
+    fn load(speakers: Option<Speakers>) -> Option<Self> {
+        let bundle = crate::speakers::bundle();
+        if !crate::speakers::installed(&bundle) {
+            eprintln!(
+                "souffleur: no speaker model, the others stay \"Andere\" (`dictate model download {}`)",
+                crate::speakers::MODEL
+            );
+            return None;
+        }
+        match Embedder::load(&bundle) {
+            Ok(embedder) => Some(Voices {
+                embedder,
+                speakers: speakers.unwrap_or_default(),
+            }),
+            Err(e) => {
+                eprintln!("souffleur: speaker model: {e:#}");
+                None
+            }
+        }
+    }
+
+    /// The speaker of one final utterance (16 kHz), `None` when the model fails on it.
+    fn speaker(&mut self, samples: &[f32], speech_seconds: f32) -> Option<usize> {
+        let started = Instant::now();
+        let embedding = self
+            .embedder
+            .embed(samples)
+            .map_err(|e| eprintln!("souffleur: speaker: {e:#}"))
+            .ok()?;
+        let assigned = self.speakers.assign(&embedding, speech_seconds)?;
+        if assigned.new {
+            eprintln!(
+                "souffleur: new voice, Sprecher {} ({:.1} s of speech, {} ms)",
+                assigned.speaker,
+                speech_seconds,
+                started.elapsed().as_millis()
+            );
+        }
+        Some(assigned.speaker)
+    }
 }
 
 impl Source {
@@ -1424,6 +1500,7 @@ impl Source {
             line: None,
             live_at: Instant::now(),
             live_text: String::new(),
+            voices: None,
         }
     }
 }
@@ -1469,7 +1546,12 @@ fn run(
         cards: AtomicUsize::new(resume.as_ref().map_or(0, |r| r.cards)),
         transcript: Mutex::new(match &resume {
             Some(r) => Transcript::reopen(&r.transcript, now()),
-            None => Transcript::create(&setup.folder, started),
+            None => Transcript::create(
+                &setup.folder,
+                started,
+                (config.meeting_system_audio || setup.replay.is_some())
+                    && crate::speakers::installed(&crate::speakers::bundle()),
+            ),
         }),
         draft: Mutex::new(Draft {
             text: String::new(),
@@ -1544,7 +1626,9 @@ fn run(
     let recorder = match &setup.replay {
         Some(path) => {
             let clip = crate::audio::read_wav(path)?;
-            others = Some(Source::new("others", clip.rate, now()));
+            let mut source = Source::new("others", clip.rate, now());
+            source.voices = Voices::load(resume.as_ref().and_then(|r| r.speakers.clone()));
+            others = Some(source);
             system = Some(Others::Replay(Replay {
                 samples: clip.samples,
                 rate: clip.rate,
@@ -1564,7 +1648,9 @@ fn run(
     if config.meeting_system_audio && !replay {
         match crate::platform::system_audio::SystemAudio::start() {
             Ok(s) => {
-                others = Some(Source::new("others", s.rate, now()));
+                let mut source = Source::new("others", s.rate, now());
+                source.voices = Voices::load(resume.as_ref().and_then(|r| r.speakers.clone()));
+                others = Some(source);
                 system = Some(Others::Tap(s));
             }
             Err(e) => {
@@ -1823,7 +1909,98 @@ fn run(
         lines: lines.next,
         cards: shared.cards.load(Ordering::SeqCst),
         started,
+        speakers: others
+            .and_then(|o| o.voices)
+            .map(|v| v.speakers)
+            .or_else(|| resume.and_then(|r| r.speakers)),
     }))
+}
+
+/// `dictate souffleur speakers <wav>`: the recording cut into utterances as the Souffleur cuts
+/// the Mac's sound, each labelled "Sprecher N" by the speaker model, not in real time and without
+/// transcription or agent. Prints one line per utterance with the time the embedding took; with
+/// `truth` (`start<TAB>end<TAB>speaker` per line) also how often two people got one number
+/// ("merged") and one person several ("split").
+pub fn label_recording(file: &Path, truth: Option<&Path>, mut speakers: Speakers) -> Result<()> {
+    let bundle = crate::speakers::bundle();
+    ensure!(
+        crate::speakers::installed(&bundle),
+        "no speaker model: dictate model download {}",
+        crate::speakers::MODEL
+    );
+    let truth = match truth {
+        Some(path) => crate::speakers::parse_truth(&std::fs::read_to_string(path)?),
+        None => Vec::new(),
+    };
+    let clip = crate::audio::read_wav(file)?;
+    let started = Instant::now();
+    let mut embedder = Embedder::load(&bundle)?;
+    eprintln!(
+        "speaker model loaded in {} ms",
+        started.elapsed().as_millis()
+    );
+    let mut cut = Segmenter::new(clip.rate, 0.0);
+    let mut segments = Vec::new();
+    for chunk in clip.samples.chunks((clip.rate / 10) as usize) {
+        segments.extend(cut.push(chunk));
+    }
+    segments.extend(cut.flush());
+    let (mut times, mut pairs, mut unlabelled) = (Vec::new(), Vec::new(), 0);
+    for segment in &segments {
+        let samples = to_model(&segment.samples, clip.rate);
+        let t = Instant::now();
+        let embedding = embedder.embed(&samples)?;
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        times.push(ms);
+        let real = crate::speakers::who_spoke(&truth, segment.start, segment.end);
+        let Some(assigned) = speakers.assign(&embedding, segment.speech_seconds) else {
+            println!(
+                "{:7.1}–{:<7.1} {:>4.1} s speech  Andere            {ms:4.0} ms{}",
+                segment.start,
+                segment.end,
+                segment.speech_seconds,
+                real.map(|r| format!("  ({r})")).unwrap_or_default()
+            );
+            unlabelled += 1;
+            continue;
+        };
+        if let Some(real) = real {
+            pairs.push((real.to_string(), assigned.speaker));
+        }
+        println!(
+            "{:7.1}–{:<7.1} {:>4.1} s speech  Sprecher {:<2} {:>5} {:4.0} ms{}",
+            segment.start,
+            segment.end,
+            segment.speech_seconds,
+            assigned.speaker,
+            if assigned.new {
+                "new".to_string()
+            } else {
+                format!("{:.2}", assigned.similarity)
+            },
+            ms,
+            real.map(|r| format!("  ({r})")).unwrap_or_default()
+        );
+    }
+    times.sort_by(f64::total_cmp);
+    if let (Some(median), Some(max)) = (times.get(times.len() / 2), times.last()) {
+        println!(
+            "{} utterances ({unlabelled} \"Andere\": too short or a first odd one), {} voices; embedding median {median:.0} ms, max {max:.0} ms; helper {} MB",
+            segments.len(),
+            speakers.count(),
+            embedder
+                .memory_mb()
+                .map_or("?".into(), |m| format!("{m:.0}"))
+        );
+    }
+    if !pairs.is_empty() {
+        let score = crate::speakers::score(&pairs);
+        println!(
+            "against the truth: {} speakers, {} numbers; of {} numbered utterances {} under another's number, {} extra numbers",
+            score.speakers, score.labels, score.utterances, score.merged, score.split
+        );
+    }
+    Ok(())
 }
 
 /// Now, for the agent: "Donnerstag, 12.11.2026, 11:05 (UTC+01:00)".
@@ -2030,6 +2207,7 @@ fn live(
     (shared.sink)(Update::Line(MeetingLine {
         id,
         who: src.who.into(),
+        speaker: None,
         at: start,
         text,
         live: true,
@@ -2047,7 +2225,8 @@ fn finish(
 ) {
     let line = src.line.take();
     src.live_text.clear();
-    let text = match asr.transcribe(to_model(&segment.samples, src.cut.rate())) {
+    let samples = to_model(&segment.samples, src.cut.rate());
+    let text = match asr.transcribe(samples.clone()) {
         Ok(text) => crate::correct::drop_filler_words(&corrector.apply(&text)),
         Err(e) => {
             eprintln!("souffleur: transcribe: {e:#}");
@@ -2074,6 +2253,7 @@ fn finish(
             (shared.sink)(Update::Line(MeetingLine {
                 id,
                 who: src.who.into(),
+                speaker: None,
                 at: segment.start,
                 text: String::new(),
                 live: false,
@@ -2085,9 +2265,14 @@ fn finish(
         lines.next += 1;
         lines.next - 1
     });
+    let speaker = src
+        .voices
+        .as_mut()
+        .and_then(|v| v.speaker(&samples, segment.speech_seconds));
     let line = MeetingLine {
         id,
         who: src.who.into(),
+        speaker,
         at: segment.start,
         text: text.clone(),
         live: false,
@@ -2099,7 +2284,7 @@ fn finish(
     }
     lines.unsent.push(format!(
         "[{} {}] {text}",
-        who_label(src.who),
+        who_label(src.who, speaker),
         clock(segment.start)
     ));
     lines.last_final = Instant::now();
@@ -2286,6 +2471,48 @@ mod tests {
         found.extend(cut.push(&tone(29.0, 0.2, rate)));
         assert_eq!(found.len(), 1, "hard cut at 30 s");
         assert!(cut.flush().is_some(), "the rest is closed at the end");
+    }
+
+    #[test]
+    fn labels_for_me_the_speakers_and_the_others() {
+        assert_eq!(who_label("me", None), "Ich");
+        assert_eq!(who_label("me", Some(2)), "Ich");
+        assert_eq!(who_label("others", Some(3)), "Sprecher 3");
+        assert_eq!(who_label("others", None), "Andere");
+    }
+
+    /// The header says what the labels mean; lines carry the speaker's number, and the saved
+    /// meeting reads back as before (`list` counts the lines whatever the label).
+    #[test]
+    fn transcript_with_speakers() {
+        let dir = std::env::temp_dir().join(format!("dictate-speakers-md-{}", std::process::id()));
+        let mut t = Transcript::create(&dir, 1_793_526_480.0, true);
+        let line = |id, who: &str, speaker| MeetingLine {
+            id,
+            who: who.into(),
+            speaker,
+            at: 1_793_526_490.0,
+            text: "Hallo zusammen.".into(),
+            live: false,
+        };
+        t.line(&line(0, "others", Some(1)));
+        t.line(&line(1, "me", None));
+        t.line(&line(2, "others", None));
+        let path = t.path.clone();
+        drop(t);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("Sprecher 1, 2, … = die Stimmen im Ton des Macs"));
+        assert!(text.contains(" Sprecher 1:** Hallo zusammen."));
+        assert!(text.contains(" Ich:** Hallo zusammen."));
+        assert!(text.contains(" Andere:** Hallo zusammen."));
+        let saved = saved(&dir);
+        assert_eq!(saved[0].lines, 3);
+        let (_, tidied) = tidy_lines(&text, |l| {
+            l.iter().map(|x| x.replace("Hallo ", "")).collect()
+        });
+        assert_eq!(tidied, 3, "tidying finds the speakers' lines too");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!legend(false).contains("Sprecher"));
     }
 
     #[test]

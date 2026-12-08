@@ -25,6 +25,7 @@ pub mod onnxruntime;
 pub mod profile;
 pub mod replace;
 pub mod report;
+pub mod speakers;
 pub mod stats;
 pub mod text;
 pub mod trigger;

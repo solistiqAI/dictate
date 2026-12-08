@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Icon from '../components/Icon.svelte';
 	import { t } from '../lib/i18n.svelte.ts';
+	import { speakerOf } from '../lib/meeting.ts';
 	import type { MeetingLine } from '../lib/protocol.ts';
 
 	let { lines, open = $bindable(true) }: { lines: MeetingLine[]; open?: boolean } = $props();
@@ -11,6 +12,10 @@
 
 	// Follows new lines while the view is at the bottom; scrolling up stops that until back down.
 	let following = $state(true);
+
+	function label(who: 'me' | number) {
+		return who === 'me' ? t('panel.me') : who ? t('panel.speaker', { n: who }) : t('panel.others');
+	}
 
 	function scrolled(event: UIEvent) {
 		const box = event.currentTarget as HTMLElement;
@@ -39,9 +44,10 @@
 				<p class="none">{t('panel.transcript.none')}</p>
 			{/if}
 			{#each shown as line, i (line.id)}
-				{@const first = i === 0 || shown[i - 1].who !== line.who}
+				{@const who = speakerOf(line, shown[i - 1])}
+				{@const first = i === 0 || speakerOf(shown[i - 1], shown[i - 2]) !== who}
 				<p class="line {line.who}" class:first class:live={line.live}>
-					<span class="who">{first ? (line.who === 'me' ? t('panel.me') : t('panel.others')) : ''}</span>
+					<span class="who">{first ? label(who) : ''}</span>
 					<span class="text">{line.text}</span>
 				</p>
 			{/each}
@@ -103,7 +109,8 @@
 	}
 	.line {
 		display: grid;
-		grid-template-columns: 46px 1fr;
+		/* Room for "Sprecher 12" in one line. */
+		grid-template-columns: 66px 1fr;
 		gap: 6px;
 		margin: 0;
 		padding: 1px 0;
@@ -118,6 +125,7 @@
 		font-size: 11px;
 		font-weight: 600;
 		padding-top: 0.5px;
+		white-space: nowrap;
 	}
 	.me .who {
 		color: var(--me);

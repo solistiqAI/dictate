@@ -1,5 +1,5 @@
-// The mock app's Souffleur: a scripted call (lines from Ich and Andere, spoken word by word, then
-// final), status ticks with moving levels, answers that are first pending and then written, and
+// The mock app's Souffleur: a scripted call (lines from Ich and two speakers of the others, spoken
+// word by word, then final), status ticks with moving levels, answers that are first pending and then written, and
 // canned answers for typed questions. ?mock=meeting starts with a meeting under way.
 
 import type { Event, Meeting, MeetingBrief, MeetingCard, MeetingLine, MeetingProposal, MeetingStatus } from './protocol.ts';
@@ -15,7 +15,7 @@ const SUMMARY =
 type Who = MeetingLine['who'];
 // `highlights`: "Das Wichtigste" after this answer (the whole list, it replaces the last).
 export type Answer = { title: string; body: string; activity: string; highlights?: string[] };
-export type Step = { who: Who; text: string } | { answer: Answer };
+export type Step = { who: Who; text: string; speaker?: number } | { answer: Answer };
 
 const PILOT: Answer = {
 	activity: 'Sucht in Notion',
@@ -57,18 +57,18 @@ const ACCEPTANCE: Answer = {
 };
 
 const SCRIPT: Step[] = [
-	{ who: 'others', text: 'Hallo zusammen, schön, dass es heute klappt.' },
+	{ who: 'others', speaker: 1, text: 'Hallo zusammen, schön, dass es heute klappt.' },
 	{ who: 'me', text: 'Hi, ja gerne. Wollen wir kurz auf den Stand vom Piloten schauen?' },
-	{ who: 'others', text: 'Genau. Bei uns ist die Frage, ob die Forecasts für die Filiale Nord schon mit den neuen Daten laufen.' },
+	{ who: 'others', speaker: 2, text: 'Genau. Bei uns ist die Frage, ob die Forecasts für die Filiale Nord schon mit den neuen Daten laufen.' },
 	{ answer: PILOT },
 	{ who: 'me', text: 'Das müsste seit letzter Woche so sein, ich schau gleich nach.' },
-	{ who: 'others', text: 'Super. Und wer ist bei euch eigentlich Ansprechpartner für die Schnittstelle?' },
+	{ who: 'others', speaker: 1, text: 'Super. Und wer ist bei euch eigentlich Ansprechpartner für die Schnittstelle?' },
 	{ answer: CONTACT },
 	{ who: 'me', text: 'Das läuft über Jonas, der hat auch den Export gebaut.' },
-	{ who: 'others', text: 'Okay. Wann war nochmal der Termin für die Abnahme?' },
+	{ who: 'others', speaker: 2, text: 'Okay. Wann war nochmal der Termin für die Abnahme?' },
 	{ answer: ACCEPTANCE },
 	{ who: 'me', text: 'Der vierzehnte, glaube ich, um zehn.' },
-	{ who: 'others', text: 'Passt, dann nehmen wir bis dahin noch Süd und West dazu.' }
+	{ who: 'others', speaker: 1, text: 'Passt, dann nehmen wir bis dahin noch Süd und West dazu.' }
 ];
 
 const ASKED: { match: RegExp; answer: Answer }[] = [
@@ -179,7 +179,8 @@ export function createMeeting(
 		});
 	}
 
-	function say(who: Who, text: string, done: () => void) {
+	// The speaker's number comes with the final line, as from the app.
+	function say(who: Who, text: string, speaker: number | undefined, done: () => void) {
 		const id = nextLine++;
 		const at = seconds();
 		const words = text.split(' ');
@@ -188,7 +189,7 @@ export function createMeeting(
 		const step = () => {
 			n = Math.min(words.length, n + 2);
 			const final = n >= words.length;
-			line({ id, who, at, text: words.slice(0, n).join(' '), live: !final });
+			line({ id, who, at, text: words.slice(0, n).join(' '), live: !final, ...(final && speaker ? { speaker } : {}) });
 			if (final) {
 				speaking = null;
 				later(900, done);
@@ -218,7 +219,7 @@ export function createMeeting(
 		if ('answer' in s) {
 			answer(s.answer, null, 2600);
 			play(i + 1);
-		} else say(s.who, s.text, () => play(i + 1));
+		} else say(s.who, s.text, s.speaker, () => play(i + 1));
 	}
 
 	const brief = (b: MeetingBrief | null) => {
@@ -250,21 +251,28 @@ export function createMeeting(
 	// A meeting 14 minutes in, three answers given, the agent looking something up.
 	function underway() {
 		const start = seconds() - 14 * 60 - 12;
-		const lines: [Who, number, string][] = [
-			['others', 410, 'Hallo zusammen, schön, dass es heute klappt.'],
+		const lines: [Who, number, string, number?][] = [
+			['others', 410, 'Hallo zusammen, schön, dass es heute klappt.', 1],
 			['me', 416, 'Hi, ja gerne. Wollen wir kurz auf den Stand vom Piloten schauen?'],
-			['others', 422, 'Genau. Bei uns ist die Frage, ob die Forecasts für die Filiale Nord schon mit den neuen Daten laufen.'],
+			['others', 422, 'Genau. Bei uns ist die Frage, ob die Forecasts für die Filiale Nord schon mit den neuen Daten laufen.', 2],
 			['me', 431, 'Das müsste seit letzter Woche so sein, ich schau gleich nach.'],
-			['others', 540, 'Super. Und wer ist bei euch eigentlich Ansprechpartner für die Schnittstelle?'],
+			['others', 540, 'Super. Und wer ist bei euch eigentlich Ansprechpartner für die Schnittstelle?', 1],
 			['me', 546, 'Das läuft über Jonas, der hat auch den Export gebaut.'],
-			['others', 790, 'Okay. Wann war nochmal der Termin für die Abnahme?'],
+			['others', 790, 'Okay. Wann war nochmal der Termin für die Abnahme?', 2],
 			['me', 797, 'Der vierzehnte, glaube ich, um zehn.'],
 			['others', 840, 'Passt, dann nehmen wir bis dahin noch Süd und West dazu. Und bei den'],
 		];
 		meeting = {
 			running: true,
 			started: start,
-			lines: lines.map(([who, t, text], id) => ({ id, who, at: start + t, text, live: id === lines.length - 1 })),
+			lines: lines.map(([who, t, text, speaker], id) => ({
+				id,
+				who,
+				...(speaker ? { speaker } : {}),
+				at: start + t,
+				text,
+				live: id === lines.length - 1
+			})),
 			cards: [
 				{ id: 0, at: start + 438, question: null, pending: false, ...PILOT },
 				{ id: 1, at: start + 552, question: 'Wer ist bei Kessler für die Schnittstelle zuständig?', pending: false, ...CONTACT },
