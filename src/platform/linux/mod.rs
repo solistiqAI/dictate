@@ -32,6 +32,7 @@ mod evdev;
 pub mod media;
 pub mod overlay;
 pub mod pocket;
+pub mod speakers;
 pub mod system_audio;
 mod x11;
 

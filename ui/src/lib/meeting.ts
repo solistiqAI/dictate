@@ -1,7 +1,7 @@
 // The Souffleur's meeting as the page keeps it: one snapshot (`meeting`), then lines, cards and
 // status ticks applied to it. A line or card with a known id replaces the old one, a new id is added.
 
-import type { Event, Meeting } from './protocol.ts';
+import type { Event, Meeting, MeetingLine } from './protocol.ts';
 
 export type MeetingEvent = Extract<
 	Event,
@@ -55,4 +55,14 @@ export function applyMeeting(meeting: Meeting | null, event: MeetingEvent): Meet
 	} else if (event.type === 'meeting_highlights') meeting.highlights = event.highlights;
 	else meeting.status = event.status;
 	return meeting;
+}
+
+/** Who a transcript line is by, for its label: 'me', the speaker's number ("Sprecher 2"), or 0 for
+ *  "Andere" (the speaker model is not installed). A live line of the others has no number yet: it
+ *  keeps the one of the others' line before it, so the label does not flicker while it is spoken. */
+export function speakerOf(line: MeetingLine, before?: MeetingLine): 'me' | number {
+	if (line.who === 'me') return 'me';
+	if (line.speaker) return line.speaker;
+	if (line.live && before?.who === 'others' && before.speaker) return before.speaker;
+	return 0;
 }

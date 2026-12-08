@@ -119,7 +119,10 @@
 			"meeting": {
 				"running": true,
 				"started": 1793526480,
-				"lines": [{ "id": 0, "who": "others", "at": 1793526482.5, "text": "Wie weit ist Nordlicht?", "live": false }],
+				"lines": [
+					{ "id": 0, "who": "others", "speaker": 2, "at": 1793526482.5, "text": "Wie weit ist Nordlicht?", "live": false },
+					{ "id": 1, "who": "others", "at": 1793526490.0, "text": "Und der Termin?", "live": false }
+				],
 				"cards": [
 					{
 						"id": 0,

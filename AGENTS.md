@@ -96,6 +96,10 @@ On Linux:
   "Systemaudioaufnahme" on the user's screen: not from an unattended agent. Saved meetings
   (transcript, cards, "Das Wichtigste" at the end; `meetings/` in the data folder):
   `dictate souffleur list`, `dictate souffleur show [latest|N] [--answers] [--path]`.
+  "Sprecher 1, 2, …" instead of "Andere" (speaker embeddings, `docs/speakers.md`; model
+  `dictate model download wespeaker-coreml`): `dictate souffleur speakers x.wav [--truth t.tsv]`
+  labels a recording without transcription or agent; `scripts/eval-speakers.sh` scores it on a
+  synthetic five-voice call.
 - End to end without a microphone: make speech with `say -v Anna -o x.aiff "…"`, convert with
   `afconvert -f WAVE -d LEI16@48000 x.aiff x.wav`, then `./target/release/dictate transcribe x.wav`
   (needs `dictate model download` once). Without a Mac: `cargo run --release -p dictate-core --

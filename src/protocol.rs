@@ -151,6 +151,10 @@ pub struct MeetingLine {
     pub id: usize,
     /// "me" (the microphone) or "others" (what the Mac plays).
     pub who: String,
+    /// Which of the others ("Sprecher 1" = 1), once the line is final and the speaker model
+    /// (`dictate model download wespeaker-coreml`) told them apart; none = "Andere".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<usize>,
     /// Unix seconds (with fraction) when the speech began.
     pub at: f64,
     pub text: String,
