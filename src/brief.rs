@@ -134,7 +134,8 @@ pub fn prepare(config: &Config, meeting: Option<&str>, activity: &dyn Fn(&str)) 
     command
         .args(["-p", "--output-format", "stream-json", "--verbose"])
         .args(["--no-session-persistence"])
-        .args(["--model", config.prepare_model.trim()])
+        .args(["--model", &config.model_name(config.prepare_setting())])
+        .envs(config.model_env(config.prepare_setting()))
         .args(["--permission-mode", "dontAsk"])
         .args(["--append-system-prompt", &system])
         .args(["--tools", &souffleur.builtin_tools()])
@@ -279,7 +280,8 @@ pub fn follow_up(
     command
         .args(["-p", "--output-format", "text", "--no-session-persistence"])
         .args(["--tools", ""])
-        .args(["--model", config.meeting_model.trim()])
+        .args(["--model", &config.model_name(&config.meeting_model)])
+        .envs(config.model_env(&config.meeting_model))
         .current_dir(std::env::temp_dir())
         .env("MAX_THINKING_TOKENS", "0");
     let out = run_text(command, &input, FOLLOW_UP_TIMEOUT)?;
@@ -327,7 +329,8 @@ pub fn apply(config: &Config, tool: &str, proposal: &Proposal) -> Result<String>
     command
         .args(["-p", "--output-format", "stream-json", "--verbose"])
         .args(["--no-session-persistence"])
-        .args(["--model", config.meeting_model.trim()])
+        .args(["--model", &config.model_name(&config.meeting_model)])
+        .envs(config.model_env(&config.meeting_model))
         .args(["--permission-mode", "dontAsk"])
         .args(["--append-system-prompt", &system])
         .args(["--tools", "ToolSearch"])

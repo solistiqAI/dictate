@@ -32,7 +32,9 @@
 				"meeting_system_audio": true,
 				"meeting_model": "sonnet",
 				"meeting_instructions": "",
-				"meeting_summary": false
+				"meeting_summary": false,
+				"local_model": "",
+				"local_url": "http://localhost:11434"
 			}
 		},
 		{ "type": "words", "words": ["SOLISTIQ", "Merge Request"] },
@@ -87,7 +89,9 @@
 					"meeting_system_audio": false,
 					"meeting_model": "haiku",
 					"meeting_instructions": "Antworte auf Englisch.",
-					"meeting_summary": true
+					"meeting_summary": true,
+					"local_model": "gpt-oss:120b",
+					"local_url": "http://localhost:11434"
 				},
 				"words": [{ "word": "SOLISTIQ", "source": "default" }],
 				"replacements": [{ "heard": "deckläuen", "meant": "deployen" }],

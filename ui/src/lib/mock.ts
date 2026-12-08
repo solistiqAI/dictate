@@ -79,7 +79,9 @@ function initialState(): State {
 			meeting_system_audio: true,
 			meeting_model: 'sonnet',
 			meeting_instructions: '',
-			meeting_summary: false
+			meeting_summary: false,
+			local_model: '',
+			local_url: 'http://localhost:11434'
 		},
 		words: [
 			...DEFAULT_WORDS.map((word) => ({ word, source: 'default' as const })),

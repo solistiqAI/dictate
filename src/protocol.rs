@@ -343,6 +343,11 @@ pub struct PageConfig {
     /// Minutes after each meeting ("Protokoll"), local only.
     #[serde(default)]
     pub meeting_summary: bool,
+    /// `meeting_model = "local"`: the model's name and the server it answers on.
+    #[serde(default)]
+    pub local_model: String,
+    #[serde(default)]
+    pub local_url: String,
 }
 
 impl PageConfig {
@@ -369,6 +374,8 @@ impl PageConfig {
             meeting_model: config.meeting_model.clone(),
             meeting_instructions: config.meeting_instructions.clone(),
             meeting_summary: config.meeting_summary,
+            local_model: config.local_model.clone(),
+            local_url: config.local_url.clone(),
         }
     }
 
@@ -399,6 +406,12 @@ impl PageConfig {
             meeting_model: self.meeting_model.clone(),
             meeting_instructions: self.meeting_instructions.clone(),
             meeting_summary: self.meeting_summary,
+            local_model: self.local_model.clone(),
+            local_url: if self.local_url.trim().is_empty() {
+                base.local_url.clone()
+            } else {
+                self.local_url.clone()
+            },
             ..base.clone()
         }
     }

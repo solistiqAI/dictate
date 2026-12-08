@@ -16,7 +16,8 @@
 	const MODELS = [
 		{ value: 'sonnet', label: 'Sonnet' },
 		{ value: 'haiku', label: 'Haiku' },
-		{ value: 'opus', label: 'Opus' }
+		{ value: 'opus', label: 'Opus' },
+		{ value: 'local', label: t('meeting.model.local') }
 	];
 
 	const now = $derived(clock.now);
@@ -31,6 +32,16 @@
 
 	// Typed locally, saved when the field is left.
 	let instructions = $derived(data.config.meeting_instructions);
+
+	// The local model: typed here, saved when a field is left.
+	let localModel = $derived(data.config.local_model);
+	let localUrl = $derived(data.config.local_url);
+	function saveLocal() {
+		const local_model = localModel.trim();
+		const local_url = localUrl.trim();
+		if (local_model !== data.config.local_model || local_url !== data.config.local_url)
+			setConfig(data.config, { local_model, local_url });
+	}
 
 	function saveInstructions() {
 		if (instructions.trim() !== data.config.meeting_instructions.trim())
@@ -118,6 +129,31 @@
 			onchange={(meeting_model) => setConfig(data.config, { meeting_model })}
 		/>
 	</Row>
+	{#if data.config.meeting_model === 'local'}
+		<div class="instructions">
+			<label for="local-model">{t('meeting.local')}</label>
+			<div class="hint">{t('meeting.local.hint')}</div>
+			<div class="local">
+				<input
+					id="local-model"
+					class="field"
+					placeholder="gpt-oss:120b"
+					aria-label={t('meeting.local.model')}
+					value={localModel}
+					oninput={(e) => (localModel = e.currentTarget.value)}
+					onblur={saveLocal}
+				/>
+				<input
+					class="field"
+					placeholder="http://localhost:11434"
+					aria-label={t('meeting.local.url')}
+					value={localUrl}
+					oninput={(e) => (localUrl = e.currentTarget.value)}
+					onblur={saveLocal}
+				/>
+			</div>
+		</div>
+	{/if}
 	<Row label={t('meeting.summary')} hint={t('meeting.summary.hint')}>
 		<Toggle
 			label={t('meeting.summary')}
@@ -222,6 +258,11 @@
 	}
 	.instructions {
 		padding: var(--row-pad);
+	}
+	.local {
+		display: grid;
+		grid-template-columns: 1fr 1.4fr;
+		gap: 8px;
 	}
 	.instructions .hint {
 		font-size: 12px;

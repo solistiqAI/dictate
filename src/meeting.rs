@@ -1066,7 +1066,8 @@ impl Agent {
                 "stream-json",
             ])
             .args(["--verbose", "--include-partial-messages"])
-            .args(["--model", config.meeting_model.trim()])
+            .args(["--model", &config.model_name(&config.meeting_model)])
+            .envs(config.model_env(&config.meeting_model))
             .args(["--permission-mode", "dontAsk"])
             .args(["--append-system-prompt", &prompt(config)])
             // Only the built-in tools it may use: the others' descriptions were a third of the
@@ -1899,7 +1900,8 @@ fn ask_without_tools(config: &Config, input: String) -> Result<String> {
     let mut child = Command::new(&binary)
         .args(["-p", "--output-format", "text", "--no-session-persistence"])
         .args(["--tools", ""])
-        .args(["--model", config.meeting_model.trim()])
+        .args(["--model", &config.model_name(&config.meeting_model)])
+        .envs(config.model_env(&config.meeting_model))
         .current_dir(std::env::temp_dir())
         .env("PATH", agent_path())
         .env("MAX_THINKING_TOKENS", "0")

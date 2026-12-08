@@ -63,6 +63,10 @@ export interface Config {
 	meeting_instructions: string;
 	/** After each meeting, minutes ("Protokoll") beside the transcript, local only. */
 	meeting_summary: boolean;
+	/** meeting_model "local": the model's name on the local server ("gpt-oss:120b"). */
+	local_model: string;
+	/** Where the local model answers (Anthropic's Messages API, e.g. Ollama). */
+	local_url: string;
 }
 
 export interface MeetingLine {
