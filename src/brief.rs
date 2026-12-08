@@ -157,7 +157,7 @@ pub fn prepare(config: &Config, meeting: Option<&str>, activity: &dyn Fn(&str)) 
     let started = Instant::now();
     eprintln!(
         "souffleur: preparing with {} in {}",
-        config.prepare_model,
+        config.model_name(config.prepare_setting()),
         meeting::agent_folder(config).display()
     );
     match run_agent(command, &input, PREPARE_TIMEOUT, &mut |name, input| {
