@@ -223,6 +223,10 @@ export function createMock(receive: (event: Event) => void): (request: Request) 
 				return note('mock.browser');
 			case 'open_meetings':
 				return note('mock.meetings');
+			case 'local_models':
+				return later(300, () =>
+					receive({ type: 'local_models', url: request.url, models: ['gpt-oss:20b', 'qwen3:8b'], error: '' })
+				);
 			case 'copy':
 				void navigator.clipboard?.writeText(request.text).catch(() => {});
 				return note('mock.copied');

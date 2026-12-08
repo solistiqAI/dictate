@@ -112,6 +112,11 @@ enum Ui {
     MicLevel(Option<f32>),
     /// The desktop shows no tray icon (Linux, `platform::tray`): the window stands in for it.
     NoTray,
+    /// The local server's models, asked for by the settings page.
+    LocalModels {
+        url: String,
+        models: Result<Vec<String>, String>,
+    },
 }
 
 /// Which window a page message came from.
@@ -714,6 +719,15 @@ pub fn run(settings: Settings) -> Result<()> {
                     w.send(&PageEvent::Captured { row, key, message });
                 }
             }
+            Event::UserEvent(Ui::LocalModels { url, models }) => {
+                let (models, error) = match models {
+                    Ok(models) => (models, String::new()),
+                    Err(error) => (Vec::new(), error),
+                };
+                if let Some(w) = &main_window {
+                    w.send(&PageEvent::LocalModels { url, models, error });
+                }
+            }
             Event::UserEvent(Ui::MicLevel(db)) => {
                 if let Some(w) = &main_window {
                     w.send(&PageEvent::MicLevel { db, done: true });
@@ -1042,6 +1056,19 @@ pub fn run(settings: Settings) -> Result<()> {
                         {
                             platform::open_url(&url);
                         }
+                    }
+                    Request::LocalModels { url } => {
+                        let proxy = proxy.clone();
+                        std::thread::spawn(move || {
+                            let models = crate::local_model::models(&url).map_err(|_| {
+                                text::pick(
+                                    "Der Server antwortet nicht. Bei Ollama: `brew services start ollama`.",
+                                    "The server does not answer. For Ollama: `brew services start ollama`.",
+                                )
+                                .to_string()
+                            });
+                            let _ = proxy.send_event(Ui::LocalModels { url, models });
+                        });
                     }
                     Request::OpenMeetings => {
                         let folder = meeting::folder();

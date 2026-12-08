@@ -114,6 +114,11 @@ pub fn prepare(config: &Config, meeting: Option<&str>, activity: &dyn Fn(&str)) 
         activity: why,
         ..MeetingBrief::default()
     };
+    let config = &match crate::local_model::resolve(config) {
+        Ok(config) => config,
+        Err(e) => return failed(format!("{e:#}")),
+    };
+    crate::local_model::warm_up(config);
     let souffleur = crate::profile::current().souffleur.clone();
     let Some(binary) = meeting::claude_binary() else {
         return failed(
@@ -323,6 +328,7 @@ pub fn parse_proposals(answer: &str, kinds: &[&str]) -> Vec<Proposal> {
 /// Applies one proposal: a short run that may use only `tool` (and ToolSearch to load it).
 /// The link to what it made, or "" when it gave none.
 pub fn apply(config: &Config, tool: &str, proposal: &Proposal) -> Result<String> {
+    let config = &crate::local_model::resolve(config)?;
     let binary = meeting::claude_binary().context("Claude Code not found")?;
     let system = APPLY_PROMPT.replace("{tool}", tool);
     let mut command = Command::new(&binary);

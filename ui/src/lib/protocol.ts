@@ -244,7 +244,8 @@ export type Request =
 	| { type: 'open_panel' }
 	| { type: 'open_page'; page: Page }
 	| { type: 'open_url'; url: string }
-	| { type: 'open_meetings' };
+	| { type: 'open_meetings' }
+	| { type: 'local_models'; url: string };
 
 export type Event =
 	| { type: 'state'; state: State }
@@ -261,4 +262,5 @@ export type Event =
 	| { type: 'meeting_highlights'; highlights: string[] }
 	| { type: 'meeting_brief'; brief: MeetingBrief | null }
 	| { type: 'meeting_summary'; summary: string }
+	| { type: 'local_models'; url: string; models: string[]; error: string }
 	| { type: 'meeting_proposal'; proposal: MeetingProposal };

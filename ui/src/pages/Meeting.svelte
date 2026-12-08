@@ -4,7 +4,7 @@
 	import Row from '../components/Row.svelte';
 	import Segmented from '../components/Segmented.svelte';
 	import Toggle from '../components/Toggle.svelte';
-	import { send } from '../lib/bridge.svelte.ts';
+	import { on, send } from '../lib/bridge.svelte.ts';
 	import { setConfig } from '../lib/config.svelte.ts';
 	import { t } from '../lib/i18n.svelte.ts';
 	import type { Meeting, State } from '../lib/protocol.ts';
@@ -33,15 +33,37 @@
 	// Typed locally, saved when the field is left.
 	let instructions = $derived(data.config.meeting_instructions);
 
-	// The local model: typed here, saved when a field is left.
-	let localModel = $derived(data.config.local_model);
+	// The local model: picked from what the server offers ("" = its only one); the address is
+	// typed and saved when the field is left, then the list is asked for again.
+	const local = $derived(data.config.meeting_model === 'local');
 	let localUrl = $derived(data.config.local_url);
-	function saveLocal() {
-		const local_model = localModel.trim();
+	let served = $state<{ url: string; models: string[]; error: string } | null>(null);
+	function saveUrl() {
 		const local_url = localUrl.trim();
-		if (local_model !== data.config.local_model || local_url !== data.config.local_url)
-			setConfig(data.config, { local_model, local_url });
+		if (local_url !== data.config.local_url) setConfig(data.config, { local_url });
 	}
+	$effect(() =>
+		on((event) => {
+			if (event.type === 'local_models') served = { url: event.url, models: event.models, error: event.error };
+		})
+	);
+	$effect(() => {
+		if (local) send({ type: 'local_models', url: data.config.local_url });
+	});
+	const models = $derived(served?.url === data.config.local_url ? served.models : []);
+	// A chosen model the server does not have (any more) stays visible, marked.
+	const modelMissing = $derived(
+		!!served && served.url === data.config.local_url && !served.error && data.config.local_model !== '' && !models.includes(data.config.local_model)
+	);
+	const localHint = $derived(
+		served?.url === data.config.local_url && served.error
+			? served.error
+			: modelMissing
+				? t('meeting.local.missing', { name: data.config.local_model })
+				: served && models.length === 0
+					? t('meeting.local.none')
+					: t('meeting.local.hint')
+	);
 
 	function saveInstructions() {
 		if (instructions.trim() !== data.config.meeting_instructions.trim())
@@ -129,30 +151,33 @@
 			onchange={(meeting_model) => setConfig(data.config, { meeting_model })}
 		/>
 	</Row>
-	{#if data.config.meeting_model === 'local'}
-		<div class="instructions">
-			<label for="local-model">{t('meeting.local')}</label>
-			<div class="hint">{t('meeting.local.hint')}</div>
-			<div class="local">
-				<input
-					id="local-model"
-					class="field"
-					placeholder="gpt-oss:120b"
-					aria-label={t('meeting.local.model')}
-					value={localModel}
-					oninput={(e) => (localModel = e.currentTarget.value)}
-					onblur={saveLocal}
-				/>
-				<input
-					class="field"
-					placeholder="http://localhost:11434"
-					aria-label={t('meeting.local.url')}
-					value={localUrl}
-					oninput={(e) => (localUrl = e.currentTarget.value)}
-					onblur={saveLocal}
-				/>
-			</div>
-		</div>
+	{#if local}
+		<Row label={t('meeting.local')} hint={localHint}>
+			<select
+				class="btn mic"
+				aria-label={t('meeting.local.model')}
+				value={data.config.local_model}
+				onchange={(e) => setConfig(data.config, { local_model: e.currentTarget.value })}
+			>
+				<option value="">{t('meeting.local.auto')}{models.length === 1 ? ` (${models[0]})` : ''}</option>
+				{#each models as name (name)}
+					<option value={name}>{name}</option>
+				{/each}
+				{#if modelMissing || (!served && data.config.local_model)}
+					<option value={data.config.local_model}>{data.config.local_model}</option>
+				{/if}
+			</select>
+		</Row>
+		<Row label={t('meeting.local.url')}>
+			<input
+				class="field url"
+				placeholder="http://localhost:11434"
+				aria-label={t('meeting.local.url')}
+				value={localUrl}
+				oninput={(e) => (localUrl = e.currentTarget.value)}
+				onblur={saveUrl}
+			/>
+		</Row>
 	{/if}
 	<Row label={t('meeting.summary')} hint={t('meeting.summary.hint')}>
 		<Toggle
@@ -259,10 +284,8 @@
 	.instructions {
 		padding: var(--row-pad);
 	}
-	.local {
-		display: grid;
-		grid-template-columns: 1fr 1.4fr;
-		gap: 8px;
+	.url {
+		width: 220px;
 	}
 	.instructions .hint {
 		font-size: 12px;

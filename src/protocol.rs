@@ -81,6 +81,10 @@ pub enum Request {
     },
     /// The meeting transcripts folder in Finder.
     OpenMeetings,
+    /// The models the local server at `url` offers (answered with `local_models`).
+    LocalModels {
+        url: String,
+    },
     /// Mouse down on the title bar area: move the window.
     Drag,
 }
@@ -140,6 +144,12 @@ pub enum Event {
     /// The briefing, new or changed (None: gone).
     MeetingBrief {
         brief: Option<MeetingBrief>,
+    },
+    /// The local server's models (`error`: why there is no list, "" = fine).
+    LocalModels {
+        url: String,
+        models: Vec<String>,
+        error: String,
     },
     /// The minutes after the meeting (Markdown; "" = none).
     MeetingSummary {

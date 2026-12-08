@@ -56,7 +56,8 @@
 		{ "type": "open_panel" },
 		{ "type": "open_page", "page": "meeting" },
 		{ "type": "open_url", "url": "https://www.notion.so/abc" },
-		{ "type": "open_meetings" }
+		{ "type": "open_meetings" },
+		{ "type": "local_models", "url": "http://localhost:11434" }
 	],
 	"events": [
 		{
@@ -190,6 +191,7 @@
 				"sections": [{ "heading": "Auf einen Blick", "body": "- Großhandel, **ERP: Example ERP**" }]
 			}
 		},
+		{ "type": "local_models", "url": "http://localhost:11434", "models": ["gpt-oss:20b"], "error": "" },
 		{
 			"type": "meeting_summary",
 			"summary": "## Themen\n**Budget** für 2027 besprochen.\n## Aufgaben\n- **Jana**: Zahlen schicken, bis **Fr**"

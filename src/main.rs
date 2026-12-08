@@ -11,6 +11,7 @@ mod glyph;
 mod history;
 mod llm;
 mod local;
+mod local_model;
 mod meeting;
 mod overlay;
 mod platform;
