@@ -26,10 +26,42 @@ agent = "claude"
 [souffleur]
 # The folder the meeting agent works in (its CLAUDE.md, what it may read).
 folder = "~/work"
+# Words recognised only in meetings, on top of the dictionary above (dictation keeps the short list).
+dictionary = ["Proof of Concept", "Meldebestand"]
 context = """
 The person works at Example GmbH. Sources: the CRM (mcp__crm), the wiki (mcp__notion), mail.
 """
 # Read-only tools that run without asking; MCP servers as "mcp__<server>".
-allowed_tools = ["mcp__crm", "mcp__notion", "Read", "Grep", "Glob", "WebSearch", "WebFetch", "ToolSearch"]
+# Only reading tools, by name: a whole server ("mcp__crm") would grant its writing tools too, so
+# Dictate leaves such entries out (`dictate profile check` lists them).
+allowed_tools = ["mcp__crm__search", "mcp__crm__get_account", "mcp__notion__notion-search", "mcp__notion__notion-fetch", "Read", "Grep", "Glob", "WebSearch", "WebFetch", "ToolSearch"]
 # Loaded before the meeting starts, so the first lookup is quicker.
 warmup_tools = ["mcp__crm__search", "mcp__notion__notion-search"]
+# What the panel calls the Souffleur ("" = "Souffleur").
+name = "Prompter"
+# A briefing before the meeting ("Vorbereiten", or by itself at the start): one agent run with
+# `prepare_model` and the tools above. It answers "# <title>", then "## <section>" blocks.
+prepare_prompt = """
+Find the meeting in the calendar and what the CRM and the wiki know about the people in it.
+Sections: At a glance, Last conversations, Open points, Questions for today.
+"""
+# With `meeting_model = "local"` the meeting runs on a local model without tools; the preparation
+# then also writes what that model gets to know. Besides the briefing's facts, it holds this:
+live_context_prompt = """
+The questions for today, word for word.
+"""
+# After the meeting: what to propose for recording; each kind names the one tool that writes it,
+# and nothing is written before the person clicks "Übernehmen".
+follow_up_prompt = """
+Propose a note on the account and a task for every promise we made, with owner and date.
+"""
+[souffleur.follow_up_tools]
+Note = "mcp__crm__log_interaction"
+Task = "mcp__crm__create_task"
+# The wording of any step can replace Dictate's short built-in prompt (keys: live, recap, prepare,
+# quick, note, material, agenda, follow_up, apply, live_context, local, local_rules, summary);
+# keep the placeholders the step needs (`dictate profile check` says when one is missing).
+[souffleur.prompts]
+recap = """
+Keep a running summary of the meeting in {language}, at most {words} words, as "- " bullets.
+"""

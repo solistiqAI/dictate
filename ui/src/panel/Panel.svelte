@@ -1,11 +1,16 @@
 <script lang="ts">
 	// The Souffleur's side panel (index.html?view=panel): its own narrow window next to the call.
 	import Icon from '../components/Icon.svelte';
+	import Brief from './Brief.svelte';
 	import Card from './Card.svelte';
 	import Highlights from './Highlights.svelte';
 	import Meter from './Meter.svelte';
+	import Proposals from './Proposals.svelte';
+	import Summary from './Summary.svelte';
+	import Toggle from '../components/Toggle.svelte';
+	import { setConfig } from '../lib/config.svelte.ts';
 	import Transcript from './Transcript.svelte';
-	import { send } from '../lib/bridge.svelte.ts';
+	import { app, send } from '../lib/bridge.svelte.ts';
 	import { t } from '../lib/i18n.svelte.ts';
 	import type { AgentPhase, Meeting } from '../lib/protocol.ts';
 	import { clock } from '../lib/now.svelte.ts';
@@ -34,6 +39,23 @@
 		stopFor = null;
 		send({ type: 'resume_meeting' });
 	}
+
+	// "Mit wem? Worum geht's?": a meeting not in the calendar; the briefing takes it instead.
+	// It adds to the calendar meeting and wins; on "Starten" without a briefing a quick one comes
+	// first and the live agent has the note at once; with a briefing (made ahead) it is worked in.
+	let about = $state('');
+	const canPrepare = $derived(!!meeting?.can_prepare);
+	const hasBrief = $derived(!!meeting?.brief && meeting.brief.state !== 'failed');
+
+	function start() {
+		send({ type: 'start_meeting', note: about.trim() });
+		about = '';
+	}
+
+	function prepare() {
+		send({ type: 'prepare_meeting', about: about.trim() });
+		about = '';
+	}
 	const cards = $derived(meeting ? [...meeting.cards].reverse() : []);
 	// Raised: the newest answer, and questions still being looked up above it.
 	const lead = $derived(cards.findIndex((c) => !c.pending));
@@ -61,6 +83,23 @@
 	// A problem the agent did not report itself (e.g. the microphone) shows under the status.
 	const problem = $derived(phase !== 'problem' ? (status?.problem ?? '') : '');
 	const systemOff = $derived(!status || status.system_audio === 'off');
+
+	// The profile's name for the Souffleur ("" = the app's own).
+	const name = $derived(meeting?.name || 'Souffleur');
+	const brief = $derived(meeting?.brief ?? null);
+	const proposals = $derived(meeting?.proposals ?? []);
+	const summary = $derived(meeting?.summary ?? '');
+	// "Protokoll schreiben": the setting, switchable here before, during and after a meeting.
+	const config = $derived(app.state?.config ?? null);
+	// The briefing is open before the meeting and folds away once the first answer comes in
+	// (one click brings it back).
+	let showBrief = $state(true);
+	let hadCards = false;
+	$effect(() => {
+		const has = cards.length > 0;
+		if (has && !hadCards && running) showBrief = false;
+		hadCards = has;
+	});
 
 	let showTranscript = $state(true);
 	let showHighlights = $state(true);
@@ -98,7 +137,7 @@
 			<div class="title" data-drag>
 				<!-- The window keeps macOS's buttons top left; in a browser (mock) stand-ins. -->
 				{#if !window.ipc}<span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>{/if}
-				<span class="name" data-drag>Souffleur</span>
+				<span class="name" data-drag>{name}</span>
 				{#if running && meeting?.started}
 					<span class="elapsed" data-drag>{elapsed(now - meeting.started)}</span>
 				{:else if meeting?.started}
@@ -121,12 +160,10 @@
 					type="button"
 					class="btn"
 					title={t('panel.new.title')}
-					onclick={() => send({ type: 'start_meeting' })}>{t('panel.new')}</button
+					onclick={start}>{t('panel.new')}</button
 				>
 			{:else if cards.length}
-				<button type="button" class="btn primary" onclick={() => send({ type: 'start_meeting' })}
-					>{t('panel.start')}</button
-				>
+				<button type="button" class="btn primary" onclick={start}>{t('panel.start')}</button>
 			{/if}
 			<button
 				type="button"
@@ -155,10 +192,48 @@
 			{/if}
 			{#if problem}<p class="hint err">{problem}</p>{/if}
 		{/if}
+		{#if config}
+			<label class="minutes" title={t('panel.summary.switch.title')}>
+				<span>{t('panel.summary.switch')}</span>
+				<Toggle
+					label={t('panel.summary.switch')}
+					checked={config.meeting_summary}
+					onchange={(v) => config && setConfig(config, { meeting_summary: v })}
+				/>
+			</label>
+		{/if}
+		{#if !running && canPrepare}
+			<!-- Before every start, also after a meeting ("Neu"): Enter starts. -->
+			<form
+				class="about-row"
+				onsubmit={(e) => {
+					e.preventDefault();
+					start();
+				}}
+			>
+				<input
+					class="field about"
+					type="text"
+					aria-label={t('panel.about')}
+					title={t('panel.about.title')}
+					placeholder={t('panel.about')}
+					bind:value={about}
+				/>
+			</form>
+		{/if}
 	</header>
 
 	<!-- Between header and question field; scrolls as a whole only when the window is too short. -->
 	<div class="body">
+		{#if brief}
+			<Brief {brief} bind:open={showBrief} />
+		{/if}
+		{#if !running && summary}
+			<Summary {summary} />
+		{/if}
+		{#if !running && proposals.length}
+			<Proposals {proposals} />
+		{/if}
 		{#if highlights.length}
 			<Highlights items={highlights} bind:open={showHighlights} />
 		{/if}
@@ -188,9 +263,17 @@
 								>{t('panel.resume')}</button
 							>
 						{:else}
-							<button type="button" class="btn primary big" onclick={() => send({ type: 'start_meeting' })}
-								>{t('panel.start')}</button
-							>
+							<button type="button" class="btn primary big" onclick={start}>{t('panel.start')}</button>
+							{#if canPrepare && !hasBrief}
+								<p class="muted or">{t('panel.idle.prepare')}</p>
+								<button type="button" class="btn" title={t('panel.prepare.title')} onclick={prepare}
+									>{t('panel.prepare')}</button
+								>
+							{:else if canPrepare && about.trim()}
+								<button type="button" class="btn note" title={t('panel.note.add.title')} onclick={prepare}
+									>{t('panel.note.add')}</button
+								>
+							{/if}
 						{/if}
 					{/if}
 				</div>
@@ -231,6 +314,15 @@
 </div>
 
 <style>
+	.minutes {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		padding: 4px 14px 8px;
+		font-size: 12px;
+		color: var(--muted);
+	}
 	/* Header and question field stay put; only what is between them scrolls. */
 	.panel {
 		display: flex;
@@ -283,11 +375,16 @@
 		padding-left: 2px;
 	}
 	.name {
+		flex: none;
 		font-size: 15px;
 		font-weight: 650;
 		letter-spacing: -0.3px;
 	}
 	.elapsed {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 		font-size: 12px;
 		color: var(--muted);
 		font-variant-numeric: tabular-nums;
@@ -435,6 +532,21 @@
 	.empty p + p {
 		margin-top: 6px;
 		font-size: 12px;
+	}
+	.empty .or {
+		margin-top: 14px;
+		margin-bottom: 6px;
+	}
+	.about-row {
+		display: flex;
+		padding: 6px 0 2px;
+	}
+	.about {
+		flex: 1;
+		min-width: 0;
+	}
+	.note {
+		margin-top: 8px;
 	}
 	.big {
 		margin-top: 16px;

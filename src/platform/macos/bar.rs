@@ -211,16 +211,18 @@ impl Bar {
         } else {
             text::dictate()
         };
+        let stop = text::named(text::stop_souffleur());
+        let name = text::souffleur_name();
         let titles: [(&str, isize); 3] = if running {
             [
                 (text::side_panel(), PANEL),
-                (text::stop_souffleur(), STOP),
+                (&stop, STOP),
                 (text::settings(), SETTINGS),
             ]
         } else {
             [
                 (dictate, DICTATE),
-                ("Souffleur", SOUFFLEUR),
+                (&name, SOUFFLEUR),
                 (text::settings(), SETTINGS),
             ]
         };

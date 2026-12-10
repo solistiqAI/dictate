@@ -204,7 +204,7 @@ impl Overlay {
         };
         let sides = [
             side(crate::text::settings(), "gearshape", SETTINGS),
-            side("Souffleur", "text.bubble", SOUFFLEUR),
+            side(&crate::text::souffleur_name(), "text.bubble", SOUFFLEUR),
         ];
 
         root.addSubview(&card.view);

@@ -1,8 +1,10 @@
 //! dictate: local push-to-talk dictation for macOS (and Windows and Linux betas) with Parakeet Ultra.
 
+mod agenda;
 mod app;
 mod audio;
 mod bar;
+mod brief;
 mod correct;
 mod feedback;
 mod format;
@@ -10,9 +12,12 @@ mod glyph;
 mod history;
 mod llm;
 mod local;
+mod local_model;
+mod material;
 mod meeting;
 mod overlay;
 mod platform;
+mod prompts;
 mod protocol;
 mod report;
 mod talk;
@@ -24,7 +29,7 @@ use platform::{ane, media, pocket};
 
 // The platform-free part (`core/`), under the names the modules had here.
 use dictate_core::{
-    asr, commands, config, eval, learn, profile, replace, stats, text, trigger, vad,
+    asr, commands, config, eval, learn, profile, replace, speakers, stats, text, trigger, vad,
 };
 // The Neural Engine helper plugs into it (`platform/macos/ane.rs`).
 #[cfg(target_os = "macos")]
@@ -196,9 +201,33 @@ enum Command {
         command: Option<SouffleurCommand>,
         /// The recording to play as "Andere".
         file: Option<PathBuf>,
-        /// Claude model instead of `meeting_model`.
+        /// Claude model instead of `meeting_model` (with `--prepare-only`: `prepare_model`).
         #[arg(long)]
         model: Option<String>,
+        /// Only the preparation (the profile's `prepare_prompt`): print the briefing and stop.
+        #[arg(long)]
+        prepare_only: bool,
+        /// The meeting to prepare ("first call with Example GmbH, Thursday 10:00") instead of the
+        /// one the calendar has now or next; also before a replay.
+        #[arg(long)]
+        meeting: Option<String>,
+        /// What the person typed into "Mit wem? Worum geht's?" ("Example, Preisfrage"): a replay
+        /// then starts at once as the app does, the quick briefing first, the full one after it;
+        /// with `--prepare-only` both are printed with their times.
+        #[arg(long)]
+        note: Option<String>,
+        /// With `--prepare-only`: the note comes after the briefing (as for one made ahead): the
+        /// briefing without it, then the short run that works it in, both timed.
+        #[arg(long, requires = "note")]
+        note_after: bool,
+        /// After the replay, apply every proposal as "Übernehmen" would (writes for real: only
+        /// with a test account).
+        #[arg(long, conflicts_with = "prepare_only")]
+        apply: bool,
+        /// During the replay, type a question as the panel would: "SECONDS:question"
+        /// (repeatable).
+        #[arg(long, conflicts_with = "prepare_only")]
+        ask: Vec<String>,
     },
     /// Draw the bar at the bottom of the screen into a PNG (transparent; composite on dark).
     #[command(hide = true)]
@@ -227,6 +256,15 @@ enum Command {
 
 #[derive(Subcommand)]
 enum SouffleurCommand {
+    /// The standing material (the profile's `material_prompt`): print it, or `--rebuild` it now
+    /// from its sources.
+    Material {
+        #[arg(long)]
+        rebuild: bool,
+    },
+    /// The calendar meetings with outside people in the next hour and a quarter, as the briefing
+    /// ahead of time (`meeting_prepare_ahead`) finds them.
+    Agenda,
     /// The saved meetings, newest first: number, start, lines, answers, first topic.
     List {
         /// How many.
@@ -243,6 +281,24 @@ enum SouffleurCommand {
         /// Only the file's path.
         #[arg(long)]
         path: bool,
+    },
+    /// Label a recording's speakers as the Souffleur does with the Mac's sound ("Sprecher 1, 2,
+    /// …"), without transcription or agent: one line per utterance, the time per embedding. Needs
+    /// `dictate model download wespeaker-coreml`.
+    Speakers {
+        recording: PathBuf,
+        /// Who really spoke: `start<TAB>end<TAB>name` per line (seconds); prints merges and splits.
+        #[arg(long)]
+        truth: Option<PathBuf>,
+        /// How alike a voice must sound to be the same speaker (cosine, default 0.6).
+        #[arg(long)]
+        same_voice: Option<f32>,
+        /// How alike two unmatched utterances must sound to open a new speaker (default 0.55).
+        #[arg(long)]
+        new_voice: Option<f32>,
+        /// Seconds of speech below which an utterance opens no voice (default 2.0).
+        #[arg(long)]
+        min_seconds: Option<f32>,
     },
     /// Start the Souffleur in the running app (or show its panel when it runs); Raycast uses it.
     Start,
@@ -270,11 +326,44 @@ enum ProfileCommand {
     Install { source: String },
     /// Fetch the installed profile's `update_from` again now (the app does it once a day).
     Update,
+    /// Check a profile file without installing it: what it says, and the Souffleur tools that
+    /// are left out because they could write.
+    Check { file: PathBuf },
 }
 
 fn profile_command(command: Option<ProfileCommand>) -> Result<()> {
     match command.unwrap_or(ProfileCommand::Show) {
         ProfileCommand::Show => print!("{}", profile::describe(&profile::current())),
+        ProfileCommand::Check { file } => {
+            let checked = profile::Profile::parse(&std::fs::read_to_string(&file)?)?;
+            print!("{}", profile::describe(&checked));
+            let s = &checked.souffleur;
+            for missing in s.prompts.missing() {
+                println!("prompt misses a placeholder its step needs: {missing}");
+            }
+            for (key, tools) in [
+                ("allowed_tools", &s.allowed_tools),
+                ("quick_tools", &s.quick_tools),
+                ("warmup_tools", &s.warmup_tools),
+            ] {
+                let left: Vec<&String> = tools.iter().filter(|t| !profile::reads_only(t)).collect();
+                println!(
+                    "{key}: {} read-only{}",
+                    tools.len() - left.len(),
+                    if left.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            ", left out (could write): {}",
+                            left.iter()
+                                .map(|t| t.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    }
+                );
+            }
+        }
         ProfileCommand::Install { source } => {
             let installed = profile::install(&source)?;
             print!("{}", profile::describe(&installed));
@@ -338,9 +427,29 @@ fn main() -> Result<()> {
             command,
             file,
             model,
+            prepare_only,
+            meeting,
+            note,
+            note_after,
+            apply,
+            ask,
         }) => match (command, file) {
             (Some(command), _) => saved_meetings(command),
-            (None, Some(file)) => souffleur(&file, model),
+            (None, _) if prepare_only => {
+                if note_after {
+                    souffleur_note_after(model, meeting.as_deref(), note.as_deref())
+                } else {
+                    souffleur_prepare(model, meeting.as_deref(), note.as_deref()).map(|_| ())
+                }
+            }
+            (None, Some(file)) => souffleur(
+                &file,
+                model,
+                meeting.as_deref(),
+                note.as_deref(),
+                apply,
+                &ask,
+            ),
             (None, None) => {
                 bail!("dictate souffleur <recording.wav> | list | show [latest|N] (see --help)")
             }
@@ -593,22 +702,120 @@ fn usage_report(days: Option<i64>, post: bool) -> Result<()> {
     Ok(())
 }
 
+/// `dictate souffleur --prepare-only` and the start of a replay: the briefing, printed (None
+/// when the profile asks for none).
+fn souffleur_prepare(
+    model: Option<String>,
+    meeting: Option<&str>,
+    note: Option<&str>,
+) -> Result<Option<protocol::MeetingBrief>> {
+    if !brief::can_prepare() {
+        eprintln!("the profile has no prepare_prompt: no briefing");
+        return Ok(None);
+    }
+    let mut config = config::Config::load(&config::Config::path()).unwrap_or_default();
+    if let Some(model) = model {
+        config.prepare_model = model;
+    }
+    let started = Instant::now();
+    let note = note.unwrap_or_default();
+    if !note.is_empty() && brief::can_quick() {
+        let quick = brief::quick(&config, note);
+        println!("[{:5.1}s] quick briefing:", started.elapsed().as_secs_f32());
+        match quick {
+            Ok(brief::Quick::Brief(b)) => println!("{}\n", brief::markdown(&b)),
+            Ok(other) => println!("{other:?}\n"),
+            Err(e) => println!("{e:#}\n"),
+        }
+    }
+    let made = brief::prepare(&config, meeting, note, &|activity| {
+        println!(
+            "[{:5.1}s]    (preparing {activity})",
+            started.elapsed().as_secs_f32()
+        )
+    });
+    println!(
+        "[{:5.1}s] briefing: {}",
+        started.elapsed().as_secs_f32(),
+        made.state
+    );
+    if made.state == "ready" {
+        println!("{}\n", brief::markdown(&made));
+        if !made.live.is_empty() {
+            println!(
+                "=== live context for the local model ({} words) ===\n{}\n",
+                made.live.split_whitespace().count(),
+                made.live
+            );
+        }
+    } else {
+        println!("{}\n", made.activity);
+    }
+    Ok(Some(made))
+}
+
+/// `dictate souffleur --prepare-only --note "…" --note-after`: a briefing, then the note worked in.
+fn souffleur_note_after(
+    model: Option<String>,
+    meeting: Option<&str>,
+    note: Option<&str>,
+) -> Result<()> {
+    let Some(made) = souffleur_prepare(model, meeting, None)? else {
+        return Ok(());
+    };
+    anyhow::ensure!(made.state == "ready", "no briefing to work the note into");
+    let config = config::Config::load(&config::Config::path()).unwrap_or_default();
+    let started = Instant::now();
+    let folded = brief::fold_note(&config, &made, note.unwrap_or_default());
+    println!(
+        "[{:5.1}s] note worked in ({}): {}\n{}\n",
+        started.elapsed().as_secs_f32(),
+        config.claude_model(),
+        folded.state,
+        brief::markdown(&folded)
+    );
+    Ok(())
+}
+
 /// `dictate souffleur <wav>`: see the subcommand.
-fn souffleur(file: &std::path::Path, model: Option<String>) -> Result<()> {
+fn souffleur(
+    file: &std::path::Path,
+    model: Option<String>,
+    meeting: Option<&str>,
+    note: Option<&str>,
+    apply: bool,
+    ask: &[String],
+) -> Result<()> {
     use std::sync::{Arc, Mutex};
+    let mut questions = Vec::new();
+    for a in ask {
+        let (at, question) = a
+            .split_once(':')
+            .and_then(|(s, q)| Some((s.trim().parse::<f32>().ok()?, q.trim().to_string())))
+            .with_context(|| format!("--ask \"{a}\": SECONDS:question"))?;
+        questions.push((at, question));
+    }
+    let slot: brief::BriefSlot = Default::default();
+    let note = note.map(str::trim).filter(|n| !n.is_empty());
+    if note.is_none()
+        && let Some(made) = souffleur_prepare(None, meeting, None)?
+    {
+        slot.lock().unwrap().brief = Some(made);
+    }
     let mut config = config::Config::load(&config::Config::path()).unwrap_or_default();
     if let Some(model) = model {
         config.meeting_model = model;
     }
     let started = std::time::Instant::now();
     let last = Mutex::new((String::new(), String::new()));
+    let applying = config.clone();
     let sink: meeting::Sink = Arc::new(move |update| {
         let t = started.elapsed().as_secs_f32();
         match update {
             meeting::Update::Line(line) if !line.live && !line.text.is_empty() => {
                 println!(
                     "[{t:5.1}s] {}: {}",
-                    if line.who == "me" { "Ich" } else { "Andere" },
+                    meeting::who_label(&line.who, line.speaker),
                     line.text
                 )
             }
@@ -632,6 +839,51 @@ fn souffleur(file: &std::path::Path, model: Option<String>) -> Result<()> {
                     println!("[{t:5.1}s]    problem: {}", s.problem);
                 }
             }
+            meeting::Update::Brief(Some(b)) if b.state != "preparing" || b.activity.is_empty() => {
+                println!(
+                    "[{t:5.1}s] briefing: {}{} {}",
+                    b.state,
+                    if b.quick { " (quick)" } else { "" },
+                    b.activity
+                );
+                if b.state == "ready" {
+                    println!("{}\n", brief::markdown(&b));
+                } else if !b.candidates.is_empty() {
+                    println!("- {}\n", b.candidates.join("\n- "));
+                }
+            }
+            meeting::Update::Proposals(list) => {
+                println!("[{t:5.1}s] ## proposals ({})", list.len());
+                for p in &list {
+                    println!(
+                        "- [{}] {}\n  {}\n  -> {}",
+                        p.view.kind,
+                        p.view.title,
+                        p.view.body.replace('\n', "\n  "),
+                        p.instructions.replace('\n', " ")
+                    );
+                }
+                println!();
+                if apply {
+                    let tools = profile::current().souffleur.follow_up_tools.clone();
+                    for p in &list {
+                        let Some(tool) = tools.get(&p.view.kind) else {
+                            continue;
+                        };
+                        let result = brief::apply(&applying, tool, p);
+                        println!(
+                            "[{:5.1}s] applied [{}] {}: {}",
+                            started.elapsed().as_secs_f32(),
+                            p.view.kind,
+                            p.view.title,
+                            match result {
+                                Ok(link) => format!("done {link}"),
+                                Err(e) => format!("failed {e:#}"),
+                            }
+                        );
+                    }
+                }
+            }
             meeting::Update::Ended { problem, .. } => {
                 println!("[{t:5.1}s] ended {}", problem.unwrap_or_default())
             }
@@ -647,17 +899,43 @@ fn souffleur(file: &std::path::Path, model: Option<String>) -> Result<()> {
             let _ = done_tx.send(());
         }
     });
-    let _handle = meeting::start(
+    meeting::set_write_summary(config.meeting_summary);
+    if let Some(note) = note {
+        // As the app's "Starten" with a note: the meeting starts at once, the briefing comes.
+        brief::start_prepare(
+            config.clone(),
+            slot.clone(),
+            sink.clone(),
+            brief::Request {
+                meeting: meeting.map(str::to_string),
+                note: note.to_string(),
+                quick: true,
+                ..Default::default()
+            },
+        );
+    }
+    let handle = meeting::start(
         meeting::Setup {
             config,
             replacements: asr::data_dir().join("replacements.txt"),
             folder: std::env::temp_dir().join("dictate-souffleur"),
             replay: Some(file.to_path_buf()),
             resume: None,
+            brief: slot,
         },
         sink,
     );
+    let begun = Instant::now();
+    for (at, question) in questions {
+        let wait = at - begun.elapsed().as_secs_f32();
+        if wait > 0.0 {
+            std::thread::sleep(std::time::Duration::from_secs_f32(wait));
+        }
+        println!("[{at:5.1}s] [Frage] {question}");
+        handle.ask(question);
+    }
     let _ = done_rx.recv();
+    drop(handle);
     Ok(())
 }
 
@@ -666,6 +944,47 @@ fn saved_meetings(command: SouffleurCommand) -> Result<()> {
     let folder = meeting::folder();
     let saved = meeting::saved(&folder);
     match command {
+        SouffleurCommand::Agenda => {
+            let config = config::Config::load(&config::Config::path()).unwrap_or_default();
+            let started = std::time::Instant::now();
+            let found = agenda::upcoming(&config, meeting::now())?;
+            eprintln!(
+                "{} meeting(s) in {:.1} s",
+                found.len(),
+                started.elapsed().as_secs_f32()
+            );
+            for m in found {
+                println!("{}", m.about);
+            }
+        }
+        SouffleurCommand::Material { rebuild } => {
+            if rebuild {
+                let config = config::Config::load(&config::Config::path()).unwrap_or_default();
+                let (path, size) = material::build(&config)?;
+                eprintln!("{} ({size} bytes)", path.display());
+            }
+            let text = material::current();
+            if text.is_empty() {
+                eprintln!(
+                    "no material (the profile asks for none, or it was not built yet: --rebuild)"
+                );
+            } else {
+                println!("{text}");
+            }
+        }
+        SouffleurCommand::Speakers {
+            recording,
+            truth,
+            same_voice,
+            new_voice,
+            min_seconds,
+        } => {
+            let mut speakers = speakers::Speakers::new();
+            speakers.same_voice = same_voice.unwrap_or(speakers.same_voice);
+            speakers.new_voice = new_voice.unwrap_or(speakers.new_voice);
+            speakers.min_seconds = min_seconds.unwrap_or(speakers.min_seconds);
+            meeting::label_recording(&recording, truth.as_deref(), speakers)?;
+        }
         SouffleurCommand::Start | SouffleurCommand::Stop => {
             let start = matches!(command, SouffleurCommand::Start);
             local::post(if start {
@@ -676,9 +995,9 @@ fn saved_meetings(command: SouffleurCommand) -> Result<()> {
             println!(
                 "{}",
                 if start {
-                    text::pick("Souffleur läuft", "Souffleur running")
+                    text::named(text::pick("Souffleur läuft", "Souffleur running"))
                 } else {
-                    text::pick("Souffleur beendet", "Souffleur stopped")
+                    text::named(text::pick("Souffleur beendet", "Souffleur stopped"))
                 }
             );
         }

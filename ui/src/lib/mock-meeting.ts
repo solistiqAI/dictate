@@ -1,13 +1,21 @@
-// The mock app's Souffleur: a scripted call (lines from Ich and Andere, spoken word by word, then
-// final), status ticks with moving levels, answers that are first pending and then written, and
+// The mock app's Souffleur: a scripted call (lines from Ich and two speakers of the others, spoken
+// word by word, then final), status ticks with moving levels, answers that are first pending and then written, and
 // canned answers for typed questions. ?mock=meeting starts with a meeting under way.
 
-import type { Event, Meeting, MeetingCard, MeetingLine, MeetingStatus } from './protocol.ts';
+import type { Event, Meeting, MeetingBrief, MeetingCard, MeetingLine, MeetingProposal, MeetingStatus } from './protocol.ts';
+import { SALES_BRIEF, SALES_PREPARING, SALES_PROPOSALS, SALES_SCRIPT, SALES_SUMMARY } from './mock-sales.ts';
+
+/** The minutes of the plain mock meeting (all invented). */
+const SUMMARY =
+	'## Themen\n**Pilot Nordlicht**: läuft seit 12.10., Go-live am 1.12. bleibt.\n' +
+	'## Entscheidungen\n- Datenexport wöchentlich statt täglich\n' +
+	'## Aufgaben\n- **Jana**: Ansprechpartner bei Nordlicht klären, bis **Fr**\n' +
+	'## Offen\n- Wer übernimmt die Schulung im Januar?';
 
 type Who = MeetingLine['who'];
 // `highlights`: "Das Wichtigste" after this answer (the whole list, it replaces the last).
-type Answer = { title: string; body: string; activity: string; highlights?: string[] };
-type Step = { who: Who; text: string } | { answer: Answer };
+export type Answer = { title: string; body: string; activity: string; highlights?: string[] };
+export type Step = { who: Who; text: string; speaker?: number } | { answer: Answer };
 
 const PILOT: Answer = {
 	activity: 'Sucht in Notion',
@@ -49,18 +57,18 @@ const ACCEPTANCE: Answer = {
 };
 
 const SCRIPT: Step[] = [
-	{ who: 'others', text: 'Hallo zusammen, schön, dass es heute klappt.' },
+	{ who: 'others', speaker: 1, text: 'Hallo zusammen, schön, dass es heute klappt.' },
 	{ who: 'me', text: 'Hi, ja gerne. Wollen wir kurz auf den Stand vom Piloten schauen?' },
-	{ who: 'others', text: 'Genau. Bei uns ist die Frage, ob die Forecasts für die Filiale Nord schon mit den neuen Daten laufen.' },
+	{ who: 'others', speaker: 2, text: 'Genau. Bei uns ist die Frage, ob die Forecasts für die Filiale Nord schon mit den neuen Daten laufen.' },
 	{ answer: PILOT },
 	{ who: 'me', text: 'Das müsste seit letzter Woche so sein, ich schau gleich nach.' },
-	{ who: 'others', text: 'Super. Und wer ist bei euch eigentlich Ansprechpartner für die Schnittstelle?' },
+	{ who: 'others', speaker: 1, text: 'Super. Und wer ist bei euch eigentlich Ansprechpartner für die Schnittstelle?' },
 	{ answer: CONTACT },
 	{ who: 'me', text: 'Das läuft über Jonas, der hat auch den Export gebaut.' },
-	{ who: 'others', text: 'Okay. Wann war nochmal der Termin für die Abnahme?' },
+	{ who: 'others', speaker: 2, text: 'Okay. Wann war nochmal der Termin für die Abnahme?' },
 	{ answer: ACCEPTANCE },
 	{ who: 'me', text: 'Der vierzehnte, glaube ich, um zehn.' },
-	{ who: 'others', text: 'Passt, dann nehmen wir bis dahin noch Süd und West dazu.' }
+	{ who: 'others', speaker: 1, text: 'Passt, dann nehmen wir bis dahin noch Süd und West dazu.' }
 ];
 
 const ASKED: { match: RegExp; answer: Answer }[] = [
@@ -88,9 +96,16 @@ function fallback(question: string): Answer {
 	};
 }
 
-export function createMeeting(receive: (event: Event) => void, systemOn: () => boolean) {
+export function createMeeting(
+	receive: (event: Event) => void,
+	systemOn: () => boolean,
+	minutesOn: () => boolean = () => false
+) {
 	const params = new URLSearchParams(location.search);
 	const forced = params.get('system') as MeetingStatus['system_audio'] | null;
+	// ?mock=sales: a sales call with a briefing before, objection cards during and proposals after.
+	const sales = params.get('mock') === 'sales';
+	const script = sales ? SALES_SCRIPT : SCRIPT;
 	const seconds = () => Date.now() / 1000;
 	const timers = new Set<ReturnType<typeof setTimeout>>();
 	const later = (ms: number, fn: () => void) => {
@@ -118,7 +133,12 @@ export function createMeeting(receive: (event: Event) => void, systemOn: () => b
 		cards: [],
 		status: idle(),
 		highlights: [],
-		resumable: false
+		resumable: false,
+		name: params.get('name') ?? '',
+		can_prepare: sales,
+		brief: null,
+		proposals: [],
+		summary: ''
 	};
 	let speaking: Who | null = null;
 	let nextLine = 0;
@@ -159,7 +179,8 @@ export function createMeeting(receive: (event: Event) => void, systemOn: () => b
 		});
 	}
 
-	function say(who: Who, text: string, done: () => void) {
+	// The speaker's number comes with the final line, as from the app.
+	function say(who: Who, text: string, speaker: number | undefined, done: () => void) {
 		const id = nextLine++;
 		const at = seconds();
 		const words = text.split(' ');
@@ -168,7 +189,7 @@ export function createMeeting(receive: (event: Event) => void, systemOn: () => b
 		const step = () => {
 			n = Math.min(words.length, n + 2);
 			const final = n >= words.length;
-			line({ id, who, at, text: words.slice(0, n).join(' '), live: !final });
+			line({ id, who, at, text: words.slice(0, n).join(' '), live: !final, ...(final && speaker ? { speaker } : {}) });
 			if (final) {
 				speaking = null;
 				later(900, done);
@@ -193,12 +214,33 @@ export function createMeeting(receive: (event: Event) => void, systemOn: () => b
 	}
 
 	function play(i: number) {
-		const s = SCRIPT[i];
+		const s = script[i];
 		if (!s || !meeting.running) return;
 		if ('answer' in s) {
 			answer(s.answer, null, 2600);
 			play(i + 1);
-		} else say(s.who, s.text, () => play(i + 1));
+		} else say(s.who, s.text, s.speaker, () => play(i + 1));
+	}
+
+	const brief = (b: MeetingBrief | null) => {
+		meeting.brief = b ? structuredClone(b) : null;
+		receive({ type: 'meeting_brief', brief: b ? structuredClone(b) : null });
+	};
+	const proposal = (p: MeetingProposal) => {
+		const i = meeting.proposals.findIndex((x) => x.id === p.id);
+		if (i >= 0) meeting.proposals[i] = p;
+		else meeting.proposals.push(p);
+		receive({ type: 'meeting_proposal', proposal: { ...p } });
+	};
+
+	// The preparation: reads its sources one after the other, then the briefing.
+	function prepare() {
+		if (meeting.brief?.state === 'preparing') return;
+		const empty = { ...SALES_BRIEF, state: 'preparing' as const, title: '', sections: [] };
+		SALES_PREPARING.forEach((activity, i) =>
+			later(i * 1100, () => brief({ ...empty, activity, title: i > 0 ? SALES_BRIEF.title : '' }))
+		);
+		later(SALES_PREPARING.length * 1100, () => brief(SALES_BRIEF));
 	}
 
 	function begin() {
@@ -209,21 +251,28 @@ export function createMeeting(receive: (event: Event) => void, systemOn: () => b
 	// A meeting 14 minutes in, three answers given, the agent looking something up.
 	function underway() {
 		const start = seconds() - 14 * 60 - 12;
-		const lines: [Who, number, string][] = [
-			['others', 410, 'Hallo zusammen, schön, dass es heute klappt.'],
+		const lines: [Who, number, string, number?][] = [
+			['others', 410, 'Hallo zusammen, schön, dass es heute klappt.', 1],
 			['me', 416, 'Hi, ja gerne. Wollen wir kurz auf den Stand vom Piloten schauen?'],
-			['others', 422, 'Genau. Bei uns ist die Frage, ob die Forecasts für die Filiale Nord schon mit den neuen Daten laufen.'],
+			['others', 422, 'Genau. Bei uns ist die Frage, ob die Forecasts für die Filiale Nord schon mit den neuen Daten laufen.', 2],
 			['me', 431, 'Das müsste seit letzter Woche so sein, ich schau gleich nach.'],
-			['others', 540, 'Super. Und wer ist bei euch eigentlich Ansprechpartner für die Schnittstelle?'],
+			['others', 540, 'Super. Und wer ist bei euch eigentlich Ansprechpartner für die Schnittstelle?', 1],
 			['me', 546, 'Das läuft über Jonas, der hat auch den Export gebaut.'],
-			['others', 790, 'Okay. Wann war nochmal der Termin für die Abnahme?'],
+			['others', 790, 'Okay. Wann war nochmal der Termin für die Abnahme?', 2],
 			['me', 797, 'Der vierzehnte, glaube ich, um zehn.'],
 			['others', 840, 'Passt, dann nehmen wir bis dahin noch Süd und West dazu. Und bei den'],
 		];
 		meeting = {
 			running: true,
 			started: start,
-			lines: lines.map(([who, t, text], id) => ({ id, who, at: start + t, text, live: id === lines.length - 1 })),
+			lines: lines.map(([who, t, text, speaker], id) => ({
+				id,
+				who,
+				...(speaker ? { speaker } : {}),
+				at: start + t,
+				text,
+				live: id === lines.length - 1
+			})),
 			cards: [
 				{ id: 0, at: start + 438, question: null, pending: false, ...PILOT },
 				{ id: 1, at: start + 552, question: 'Wer ist bei Kessler für die Schnittstelle zuständig?', pending: false, ...CONTACT },
@@ -231,7 +280,12 @@ export function createMeeting(receive: (event: Event) => void, systemOn: () => b
 			],
 			status: { ...idle(), agent: 'thinking', activity: 'Sucht in Notion', system_audio: systemAudio() },
 			highlights: [...(ACCEPTANCE.highlights ?? [])],
-			resumable: false
+			resumable: false,
+			name: meeting.name,
+			can_prepare: meeting.can_prepare,
+			brief: null,
+			proposals: [],
+			summary: ''
 		};
 		nextLine = meeting.lines.length;
 		nextCard = meeting.cards.length;
@@ -255,15 +309,22 @@ export function createMeeting(receive: (event: Event) => void, systemOn: () => b
 				cards: [],
 				highlights: [],
 				resumable: false,
-				status: { ...idle(), agent: 'starting', system_audio: systemAudio() }
+				status: { ...idle(), agent: 'starting', system_audio: systemAudio() },
+				name: meeting.name,
+				can_prepare: meeting.can_prepare,
+				// A briefing made before the meeting stays; in the sales script one starts with it.
+				brief: meeting.brief?.state === 'ready' ? meeting.brief : null,
+				proposals: [],
+				summary: ''
 			};
 			nextLine = 0;
 			nextCard = 0;
 			busy = 0;
 			snapshot();
 			begin();
+			if (sales && !meeting.brief) prepare();
 			later(1200, () => status({ agent: 'listening' }));
-			later(1500, () => play(0));
+			later(sales && meeting.brief ? 1500 : sales ? 6000 : 1500, () => play(0));
 		},
 		stop() {
 			if (!meeting.running || meeting.status.ending) return;
@@ -280,6 +341,8 @@ export function createMeeting(receive: (event: Event) => void, systemOn: () => b
 				meeting.lines = meeting.lines.map((l) => ({ ...l, live: false }));
 				meeting.cards = meeting.cards.filter((c) => !c.pending);
 				meeting.status = idle();
+				if (sales) meeting.proposals = structuredClone(SALES_PROPOSALS);
+				meeting.summary = minutesOn() ? (sales ? SALES_SUMMARY : SUMMARY) : '';
 				snapshot();
 			});
 		},
@@ -290,6 +353,19 @@ export function createMeeting(receive: (event: Event) => void, systemOn: () => b
 			meeting.status = { ...idle(), agent: 'listening', system_audio: systemAudio() };
 			snapshot();
 			begin();
+		},
+		prepare() {
+			if (!meeting.running) prepare();
+		},
+		apply(id: number) {
+			const p = meeting.proposals.find((x) => x.id === id);
+			if (!p || p.state === 'applying' || p.state === 'done') return;
+			proposal({ ...p, state: 'applying', result: '' });
+			later(1600, () => proposal({ ...p, state: 'done', result: `https://crm.example.com/records/${id + 100}` }));
+		},
+		dismiss(id: number) {
+			const p = meeting.proposals.find((x) => x.id === id);
+			if (p && p.state === 'open') proposal({ ...p, state: 'dismissed' });
 		},
 		ask(question: string) {
 			if (!meeting.running) return;

@@ -1,0 +1,54 @@
+C	Guten Morgen zusammen, schön, dass es heute klappt. Ich habe noch zwei Kollegen mitgebracht.
+B	Hallo, ich bin für den Einkauf zuständig und kümmere mich um die Lieferanten.
+E	Und ich mache die Disposition im Lager Nord, seit ungefähr sechs Jahren.
+A	Wir wollten heute vor allem über die Bestände bei den Ersatzteilen sprechen.
+B	Genau.
+A	Bei manchen Artikeln haben wir viel zu viel, bei anderen fehlt ständig etwas, und das kostet uns Umsatz.
+D	Das sehe ich jeden Tag. Die Bestellvorschläge aus dem System passen einfach nicht zur Saison.
+A	Wie lange dauert es denn bei Ihnen, bis so ein Projekt erste Ergebnisse zeigt?
+C	Hier ist noch einmal Herr Krause aus der Geschäftsführung, entschuldigen Sie die Verspätung.
+A	Kein Problem, wir haben gerade erst angefangen.
+B	Mich interessiert vor allem, was das am Ende kostet und wann wir den Effekt in der Bilanz sehen.
+E	Wir könnten mit einer Warengruppe anfangen, zum Beispiel mit den Filtern.
+D	Ja.
+A	Die Filter wären gut, da haben wir saubere Daten aus den letzten drei Jahren.
+C	Dann schicken wir Ihnen bis Freitag einen Export aus dem Warenwirtschaftssystem.
+A	Bitte achten Sie dabei auf den Datenschutz, keine Kundennamen im Export.
+E	Das bekommen wir hin, die Kundennummern lassen wir einfach weg.
+A	Wer wäre bei Ihnen der Ansprechpartner für die technischen Fragen?
+B	Das wäre ich, Sie können mich jederzeit anrufen oder mir schreiben.
+C	Gut. Dann treffen wir uns in zwei Wochen wieder und schauen uns die ersten Zahlen an.
+A	Passt, ich schicke gleich eine Einladung für Donnerstag in zwei Wochen.
+E	Super, danke Ihnen.
+A	Danke, bis dann.
+C	Auf Wiederhören.
+A	Können Sie mir kurz sagen, wie viele Artikel Sie insgesamt im Sortiment haben?
+C	Ungefähr vierzigtausend, davon drehen sich aber nur etwa achttausend regelmäßig.
+D	Okay.
+E	Und wie oft bestellen Sie bei Ihren wichtigsten Lieferanten?
+B	Das ist sehr unterschiedlich, manche wöchentlich, andere nur einmal im Quartal.
+A	Wir hatten letztes Jahr ein ähnliches Projekt mit einem anderen Anbieter, das hat leider nicht funktioniert.
+D	Was war denn damals das Problem?
+B	Die Prognosen waren viel zu glatt, Aktionen und Feiertage wurden komplett ignoriert.
+A	Das verstehe ich, genau da setzen wir mit unserem Modell an.
+C	Mhm.
+D	Wie sieht es mit den Lieferzeiten aus, sind die im System gepflegt?
+A	Teilweise, aber ehrlich gesagt sind viele Werte seit Jahren nicht mehr aktualisiert worden.
+B	Dann sollten wir die Lieferzeiten aus den tatsächlichen Wareneingängen berechnen.
+A	Das wäre großartig, das wünschen wir uns schon lange.
+C	Ich habe noch eine Frage zur Schnittstelle, brauchen Sie einen direkten Zugriff auf unsere Datenbank?
+E	Nein, ein täglicher Export als Datei reicht für den Anfang völlig aus.
+D	Gut, das macht es für unsere IT deutlich einfacher.
+C	Richtig.
+E	Welche Kennzahlen wollen Sie am Ende des Piloten sehen?
+D	Vor allem die Lieferfähigkeit und die Kapitalbindung im Lager.
+C	Und natürlich, wie viel Zeit die Disponenten jeden Morgen sparen.
+D	Wir messen das vorher und nachher, damit es nachvollziehbar ist.
+B	Klingt gut. Wer muss bei Ihnen intern noch zustimmen?
+C	Der Betriebsrat sollte informiert werden, aber das ist eher eine Formsache.
+B	Ich kläre das bis nächste Woche mit der Personalabteilung.
+A	Super, dann haben wir alles.
+D	Eine letzte Sache noch, gibt es eine Mindestlaufzeit für den Vertrag?
+E	Für den Piloten nicht, der endet automatisch nach drei Monaten.
+C	Perfekt, das nehme ich so mit in die Geschäftsführung.
+E	Ja, danke.

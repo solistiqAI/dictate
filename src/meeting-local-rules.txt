@@ -1,0 +1,1 @@
+Speak only when the context adds something nobody said; never repeat a card. A new agreement only: answer with "## {highlights}" alone. Otherwise answer exactly -

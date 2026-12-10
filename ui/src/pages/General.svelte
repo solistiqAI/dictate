@@ -21,6 +21,11 @@
 		{ value: 'de', label: t('general.ui_language.de') },
 		{ value: 'en', label: t('general.ui_language.en') }
 	]);
+	const appearances = $derived<{ value: Config['appearance']; label: string }[]>([
+		{ value: 'auto', label: t('general.appearance.auto') },
+		{ value: 'light', label: t('general.appearance.light') },
+		{ value: 'dark', label: t('general.appearance.dark') }
+	]);
 </script>
 
 <header class="page">
@@ -94,6 +99,14 @@
 			options={languages}
 			label={t('general.ui_language')}
 			onchange={(ui_language) => setConfig(data.config, { ui_language })}
+		/>
+	</Row>
+	<Row label={t('general.appearance')}>
+		<Segmented
+			value={data.config.appearance}
+			options={appearances}
+			label={t('general.appearance')}
+			onchange={(appearance) => setConfig(data.config, { appearance })}
 		/>
 	</Row>
 	<Row label={t('general.bar')} hint={t('general.bar.hint')}>

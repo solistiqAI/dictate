@@ -23,8 +23,9 @@
 //!   draw AppKit views).
 //! - **Modules:** `overlay::Overlay` and `bar::Bar` (the windows; their platform-free parts are
 //!   `src/overlay.rs` and `src/bar.rs`), `ane` (the Neural Engine helper), `pocket` (PocketTTS),
-//!   `media` (pausing playback). On Windows the last three and the bar are stand-ins that do
-//!   nothing or say "not supported"; on Linux `ane`, `pocket` and the bar are.
+//!   `media` (pausing playback), `speakers` (the Souffleur's speaker embeddings). On Windows
+//!   `ane`, `pocket`, `media`, `speakers` and the bar are stand-ins that do nothing or say "not
+//!   supported"; on Linux `ane`, `pocket`, `speakers` and the bar are.
 
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;

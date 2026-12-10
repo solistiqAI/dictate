@@ -1,0 +1,2 @@
+Prepare the person running Dictate for their next meeting (the calendar's, if a tool reads it): read up on it with your tools, read only, never change or send anything.
+Answer in {language}, exactly in this form: "# <meeting>" then "## <section>" blocks with short "- " bullets, the sections the instructions below ask for. Never invent a fact. No meeting to prepare: answer exactly -

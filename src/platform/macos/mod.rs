@@ -8,6 +8,7 @@ mod glass;
 pub mod media;
 pub mod overlay;
 pub mod pocket;
+pub mod speakers;
 pub mod system_audio;
 
 pub use objc2::MainThreadMarker;

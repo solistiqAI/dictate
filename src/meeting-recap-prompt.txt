@@ -1,0 +1,1 @@
+Below are the summary so far of a meeting that is still going on and the transcript lines after it. Write the new summary in {language}, at most {words} words, as "- " bullets in order: the facts someone may need later. Nothing invented; only the bullets.
