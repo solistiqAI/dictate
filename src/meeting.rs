@@ -1646,6 +1646,7 @@ fn run(
     // meeting at once with a sentence that says how to fix it.
     let config = crate::local_model::resolve(&setup.config)?;
     crate::local_model::warm_up(&config);
+    crate::material::refresh(&config);
     let resume = setup.resume;
     let started = resume.as_ref().map_or_else(now, |r| r.started);
     let shared = Arc::new(Shared {

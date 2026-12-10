@@ -128,9 +128,11 @@ pub fn prepare(config: &Config, meeting: Option<&str>, activity: &dyn Fn(&str)) 
         crate::local_model::warm_up(&resolved);
     }
     let souffleur = crate::profile::current().souffleur.clone();
-    // The meeting's agent has no tools: what the profile wants it to know besides the briefing
-    // (and everything, for a local model) goes into a live context written with the briefing.
-    let live = local || !souffleur.live_context_prompt.trim().is_empty();
+    // A local model knows nothing but its context: the preparation writes one for it. (Claude
+    // gets the briefing and the standing material.)
+    let live = local;
+    crate::material::refresh(config);
+    let material = crate::material::current();
     let Some(binary) = meeting::claude_binary() else {
         return failed(
             crate::text::pick("Claude Code nicht gefunden", "Claude Code not found").into(),
@@ -141,6 +143,14 @@ pub fn prepare(config: &Config, meeting: Option<&str>, activity: &dyn Fn(&str)) 
     if !context.is_empty() {
         system.push_str("\n\nAbout the person and their sources:\n");
         system.push_str(context);
+        system.push('\n');
+    }
+    if !material.is_empty() {
+        system.push_str(
+            "\n\nStanding material, already known (the meeting's assistant has it too; do not \
+             read its sources again, take from it what this meeting needs):\n",
+        );
+        system.push_str(&material);
         system.push('\n');
     }
     system.push_str("\n\nWhat to prepare:\n");
@@ -157,6 +167,13 @@ pub fn prepare(config: &Config, meeting: Option<&str>, activity: &dyn Fn(&str)) 
         .args(["--model", config.prepare_model.trim()])
         .args(["--permission-mode", "dontAsk"])
         .args(["--append-system-prompt", &system])
+        // Thinking cost half a minute of a minute's briefing (and the person's settings may turn
+        // it on whatever MAX_THINKING_TOKENS says); the facts are read, not reasoned out. Low
+        // effort skips it. `DICTATE_PREPARE_EFFORT` sets another level.
+        .args([
+            "--effort",
+            &std::env::var("DICTATE_PREPARE_EFFORT").unwrap_or_else(|_| "low".into()),
+        ])
         .args(["--tools", &souffleur.builtin_tools()])
         .arg("--allowedTools")
         .args(&souffleur.allowed_tools)
@@ -490,7 +507,19 @@ pub(crate) fn run_agent(
     let output = child.stdout.take().context("claude stdout")?;
     let (lines, events) = std::sync::mpsc::channel::<Value>();
     std::thread::spawn(move || {
+        // `DICTATE_AGENT_LOG=<file>`: every event, to see where a run spends its time.
+        let started = Instant::now();
+        let mut log = std::env::var_os("DICTATE_AGENT_LOG").and_then(|p| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(p)
+                .ok()
+        });
         for line in BufReader::new(output).lines().map_while(Result::ok) {
+            if let Some(log) = &mut log {
+                let _ = writeln!(log, "{:.1} {line}", started.elapsed().as_secs_f32());
+            }
             if let Ok(event) = serde_json::from_str::<Value>(&line)
                 && lines.send(event).is_err()
             {

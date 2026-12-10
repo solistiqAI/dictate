@@ -107,6 +107,10 @@ pub struct Souffleur {
     /// the context the model gets, since it has no tools: what that must hold besides the
     /// briefing's facts (the answers to common objections, say). Empty = the facts only.
     pub live_context_prompt: String,
+    /// Standing material the meeting's agent keeps in mind in every meeting (a sales playbook):
+    /// what to put together from which sources. Built with the tools above into the data folder,
+    /// rebuilt daily, never edited by hand. Empty = none.
+    pub material_prompt: String,
     /// After a meeting: what the agent may propose to record (a note, a task, a mail draft).
     /// Empty = no proposals.
     pub follow_up_prompt: String,
@@ -425,6 +429,9 @@ pub fn describe_from(profile: &Profile, from: &str) -> String {
     if !souffleur.prepare_prompt.trim().is_empty() {
         out += "souffleur preparation: yes\n";
     }
+    if !souffleur.material_prompt.trim().is_empty() {
+        out += "souffleur material: yes\n";
+    }
     if !souffleur.follow_up_prompt.trim().is_empty() {
         let kinds: Vec<String> = souffleur
             .follow_up_tools
@@ -454,6 +461,7 @@ mod tests {
         assert!(profile.souffleur.dictionary.is_empty());
         assert!(profile.souffleur.prepare_prompt.is_empty());
         assert!(profile.souffleur.live_context_prompt.is_empty());
+        assert!(profile.souffleur.material_prompt.is_empty());
         assert!(profile.souffleur.follow_up_prompt.is_empty());
         assert!(profile.souffleur.follow_up_tools.is_empty());
         assert!(profile.talk.plugin().is_none());

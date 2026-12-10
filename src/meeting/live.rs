@@ -84,6 +84,12 @@ pub(super) fn system_prompt(config: &Config, brief: Option<&MeetingBrief>) -> St
         prompt.push_str(&context);
         prompt.push('\n');
     }
+    let material = crate::material::current();
+    if !material.is_empty() {
+        prompt.push_str("\n\n=== STANDING MATERIAL (the same in every meeting) ===\n");
+        prompt.push_str(&material);
+        prompt.push_str("\n=== END OF THE STANDING MATERIAL ===\n");
+    }
     let extra = config.meeting_instructions.trim();
     if !extra.is_empty() {
         prompt.push_str("\n\nMore instructions from the user:\n");

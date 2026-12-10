@@ -12,6 +12,7 @@ mod history;
 mod llm;
 mod local;
 mod local_model;
+mod material;
 mod meeting;
 mod overlay;
 mod platform;
@@ -244,6 +245,12 @@ enum Command {
 
 #[derive(Subcommand)]
 enum SouffleurCommand {
+    /// The standing material (the profile's `material_prompt`): print it, or `--rebuild` it now
+    /// from its sources.
+    Material {
+        #[arg(long)]
+        rebuild: bool,
+    },
     /// The saved meetings, newest first: number, start, lines, answers, first topic.
     List {
         /// How many.
@@ -810,6 +817,21 @@ fn saved_meetings(command: SouffleurCommand) -> Result<()> {
     let folder = meeting::folder();
     let saved = meeting::saved(&folder);
     match command {
+        SouffleurCommand::Material { rebuild } => {
+            if rebuild {
+                let config = config::Config::load(&config::Config::path()).unwrap_or_default();
+                let (path, size) = material::build(&config)?;
+                eprintln!("{} ({size} bytes)", path.display());
+            }
+            let text = material::current();
+            if text.is_empty() {
+                eprintln!(
+                    "no material (the profile asks for none, or it was not built yet: --rebuild)"
+                );
+            } else {
+                println!("{text}");
+            }
+        }
         SouffleurCommand::Speakers {
             recording,
             truth,
