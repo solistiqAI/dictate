@@ -13,6 +13,13 @@
 
 	let { data, meeting }: { data: State; meeting: Meeting | null } = $props();
 
+	// "Mit wem? Worum geht's?": the person's note on the call, sent with "Starten".
+	let about = $state('');
+	function start() {
+		send({ type: 'start_meeting', note: about.trim() });
+		about = '';
+	}
+
 	const MODELS = [
 		{ value: 'sonnet', label: 'Sonnet' },
 		{ value: 'haiku', label: 'Haiku' },
@@ -105,11 +112,29 @@
 				<i class="square"></i>{t('common.stop')}
 			</button>
 		{:else}
-			<button type="button" class="btn primary big" onclick={() => send({ type: 'start_meeting' })}>
+			<button type="button" class="btn primary big" onclick={start}>
 				{t('meeting.start')}
 			</button>
 		{/if}
 	</div>
+	{#if !running && meeting?.can_prepare}
+		<form
+			class="about-row"
+			onsubmit={(e) => {
+				e.preventDefault();
+				start();
+			}}
+		>
+			<input
+				class="field"
+				type="text"
+				aria-label={t('panel.about')}
+				title={t('panel.about.title')}
+				placeholder={t('panel.about')}
+				bind:value={about}
+			/>
+		</form>
+	{/if}
 </Group>
 
 <Group title={t('meeting.listen')}>
@@ -279,6 +304,14 @@
 	}
 	.panel-btn {
 		height: 32px;
+	}
+	.about-row {
+		display: flex;
+		padding: 0 16px 14px 18px;
+	}
+	.about-row .field {
+		flex: 1;
+		min-width: 0;
 	}
 	.square {
 		width: 9px;

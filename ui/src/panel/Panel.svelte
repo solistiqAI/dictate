@@ -160,12 +160,10 @@
 					type="button"
 					class="btn"
 					title={t('panel.new.title')}
-					onclick={() => send({ type: 'start_meeting' })}>{t('panel.new')}</button
+					onclick={start}>{t('panel.new')}</button
 				>
 			{:else if cards.length}
-				<button type="button" class="btn primary" onclick={() => send({ type: 'start_meeting' })}
-					>{t('panel.start')}</button
-				>
+				<button type="button" class="btn primary" onclick={start}>{t('panel.start')}</button>
 			{/if}
 			<button
 				type="button"
@@ -203,6 +201,25 @@
 					onchange={(v) => config && setConfig(config, { meeting_summary: v })}
 				/>
 			</label>
+		{/if}
+		{#if !running && canPrepare}
+			<!-- Before every start, also after a meeting ("Neu"): Enter starts. -->
+			<form
+				class="about-row"
+				onsubmit={(e) => {
+					e.preventDefault();
+					start();
+				}}
+			>
+				<input
+					class="field about"
+					type="text"
+					aria-label={t('panel.about')}
+					title={t('panel.about.title')}
+					placeholder={t('panel.about')}
+					bind:value={about}
+				/>
+			</form>
 		{/if}
 	</header>
 
@@ -246,16 +263,6 @@
 								>{t('panel.resume')}</button
 							>
 						{:else}
-							{#if canPrepare}
-								<input
-									class="field about"
-									type="text"
-									aria-label={t('panel.about')}
-									title={t('panel.about.title')}
-									placeholder={t('panel.about')}
-									bind:value={about}
-								/>
-							{/if}
 							<button type="button" class="btn primary big" onclick={start}>{t('panel.start')}</button>
 							{#if canPrepare && !hasBrief}
 								<p class="muted or">{t('panel.idle.prepare')}</p>
@@ -530,15 +537,15 @@
 		margin-top: 14px;
 		margin-bottom: 6px;
 	}
+	.about-row {
+		display: flex;
+		padding: 6px 0 2px;
+	}
 	.about {
-		margin-top: 16px;
-		width: min(100%, 280px);
-		text-align: center;
+		flex: 1;
+		min-width: 0;
 	}
 	.note {
-		margin-top: 8px;
-	}
-	.about + .big {
 		margin-top: 8px;
 	}
 	.big {
