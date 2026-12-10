@@ -40,6 +40,9 @@ pub struct Config {
     /// preferred language: German when it is German, else English), "de" or "en" (`text.rs`).
     #[serde(default = "default_language")]
     pub ui_language: String,
+    /// Light or dark windows: "auto" (like the system), "light" or "dark".
+    #[serde(default = "default_language")]
+    pub appearance: String,
     /// The microphone to record from (its name, `dictate mic` lists them); empty = the Mac's
     /// default input (System Settings → Sound). A chosen one that is not connected falls back
     /// to the default.
@@ -110,9 +113,31 @@ pub struct Config {
     /// The Claude model the Souffleur's agent runs on ("sonnet", "haiku", "opus" or a full id).
     #[serde(default = "default_meeting_model")]
     pub meeting_model: String,
+    /// The Claude model of the Souffleur's preparation before a meeting (the profile's
+    /// `prepare_prompt`): one run, so a stronger one than the meeting's.
+    #[serde(default = "default_prepare_model")]
+    pub prepare_model: String,
+    /// The model behind `meeting_model = "local"`: a model name the server knows
+    /// ("gemma4-12b-qat"); empty = the server's only one. The meeting talks to it directly, without
+    /// Claude Code or tools; the preparation before it runs on Claude and hands it the context.
+    #[serde(default)]
+    pub local_model: String,
+    /// Where the local model answers: Ollama, or a server with OpenAI's chat API (llama-server,
+    /// LM Studio, a tunnel to one).
+    #[serde(default = "default_local_url")]
+    pub local_url: String,
     /// Extra instructions for the agent, appended to `src/meeting-prompt.txt`.
     #[serde(default)]
     pub meeting_instructions: String,
+    /// After a meeting, write minutes ("Protokoll") beside the transcript, for the person to
+    /// copy and share. Off when another tool already records the meeting.
+    #[serde(default)]
+    pub meeting_summary: bool,
+    /// Prepare the briefing (the profile's `prepare_prompt`) on its own about ten minutes before
+    /// each calendar meeting with people from outside, so it is ready when the meeting starts.
+    /// Costs a short Claude run each hour (it reads the calendar) and a briefing per meeting.
+    #[serde(default)]
+    pub meeting_prepare_ahead: bool,
     /// The folder the agent works in (its CLAUDE.md/AGENTS.md, the repos it can read); empty =
     /// the profile's folder when it exists, else the home folder.
     #[serde(default)]
@@ -178,6 +203,36 @@ impl Dictionary {
 
 fn default_meeting_model() -> String {
     "sonnet".into()
+}
+
+fn default_prepare_model() -> String {
+    "opus".into()
+}
+
+fn default_local_url() -> String {
+    "http://localhost:11434".into()
+}
+
+/// `meeting_model` for "the local model" (`local_model` at `local_url`) instead of Claude.
+pub const LOCAL: &str = "local";
+
+impl Config {
+    /// Whether the meeting runs on the local model (`local_model` at `local_url`), without
+    /// Claude Code: then only the preparation (and applying a proposal) goes to Claude.
+    pub fn local_meeting(&self) -> bool {
+        self.meeting_model.trim() == LOCAL
+    }
+
+    /// The Claude model of the meeting's Claude Code runs: `meeting_model`, or `prepare_model`
+    /// when the meeting runs locally (applying a proposal needs a tool, which the local model
+    /// does not get).
+    pub fn claude_model(&self) -> &str {
+        if self.local_meeting() {
+            self.prepare_model.trim()
+        } else {
+            self.meeting_model.trim()
+        }
+    }
 }
 
 fn default_read_key() -> String {
@@ -295,6 +350,7 @@ impl Default for Config {
             model: default_model(),
             language: default_language(),
             ui_language: default_language(),
+            appearance: default_language(),
             microphone: String::new(),
             learn_from_corrections: true,
             voice_commands: true,
@@ -315,7 +371,12 @@ impl Default for Config {
             meeting_microphone: String::new(),
             meeting_system_audio: true,
             meeting_model: default_meeting_model(),
+            prepare_model: default_prepare_model(),
+            local_model: String::new(),
+            local_url: default_local_url(),
             meeting_instructions: String::new(),
+            meeting_summary: false,
+            meeting_prepare_ahead: false,
             meeting_folder: String::new(),
             dictionary: Dictionary::default(),
             triggers: default_triggers(),
@@ -360,6 +421,19 @@ impl Config {
     /// The whole dictionary: the profile's default words the user kept, then their own.
     pub fn vocabulary(&self) -> Vec<String> {
         self.dictionary.words(&crate::profile::current().dictionary)
+    }
+
+    /// The dictionary in a meeting: [`Self::vocabulary`] plus the profile's meeting words
+    /// (`[souffleur] dictionary`), each word once.
+    pub fn meeting_vocabulary(&self) -> Vec<String> {
+        let mut words = self.vocabulary();
+        for word in &crate::profile::current().souffleur.dictionary {
+            let word = word.trim();
+            if !word.is_empty() && !words.iter().any(|w| w.eq_ignore_ascii_case(word)) {
+                words.push(word.to_string());
+            }
+        }
+        words
     }
 
     /// Replaces the whole dictionary (the page sends it like that).
@@ -440,6 +514,17 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_local_meeting_keeps_claude_for_the_tool_runs() {
+        let mut config = Config::default();
+        assert!(!config.local_meeting());
+        assert_eq!(config.claude_model(), "sonnet");
+        config.meeting_model = LOCAL.into();
+        config.local_model = "gpt-oss:20b".into();
+        assert!(config.local_meeting());
+        assert_eq!(config.claude_model(), "opus");
+    }
 
     #[test]
     fn defaults_round_trip_and_parse() {

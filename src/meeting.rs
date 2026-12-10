@@ -1,7 +1,11 @@
 //! Souffleur: Dictate listens along in a meeting and an agent looks things up while people talk.
 //!
 //! Two sources: the microphone ("Ich", its own choice, `meeting_microphone`) and what the Mac plays
-//! ("Andere", the people in a call: `dictate-ane system-audio`, a Core Audio tap). Each source is
+//! ("Andere", the people in a call: `dictate-ane system-audio`, a Core Audio tap). The people on the
+//! Mac's sound are told apart by voice when the speaker model is installed (`dictate model download
+//! wespeaker-coreml`): "Sprecher 1", "Sprecher 2", … in the order they first speak, one embedding
+//! per utterance, clustered online (`core/src/speakers.rs`; a new number takes two utterances
+//! alike, so one odd line never becomes a speaker). Each source is
 //! cut into utterances at pauses ([`Segmenter`]); every utterance is transcribed by our own speech
 //! model instance (the dictation one stays free), shown live while it is spoken and final after
 //! the pause. Final lines go, batched, to one long-running Claude Code session
@@ -24,39 +28,33 @@ use serde_json::{Value, json};
 
 use crate::asr::{self, Asr};
 use crate::audio::{Clip, MODEL_RATE, Recorder, resample};
+use crate::brief::{self, BriefSlot};
 use crate::config::Config;
-use crate::protocol::{MeetingCard, MeetingLine, MeetingStatus};
+use crate::platform::speakers::Embedder;
+use crate::protocol::{MeetingBrief, MeetingCard, MeetingLine, MeetingStatus};
 use crate::replace::Corrector;
+use crate::speakers::Speakers;
+
+mod live;
+mod local;
+pub(crate) use live::bare_args;
 
 const PROMPT: &str = include_str!("meeting-prompt.txt");
 /// After the meeting: "Das Wichtigste" once more, over the whole transcript.
 const FINAL_PROMPT: &str = include_str!("meeting-final-prompt.txt");
+const SUMMARY_PROMPT: &str = include_str!("meeting-summary-prompt.txt");
+
+/// Whether the meeting that ends next writes minutes (`meeting_summary`): read when it ends, so a
+/// switch flipped during the meeting counts.
+static WRITE_SUMMARY: AtomicBool = AtomicBool::new(false);
+
+pub fn set_write_summary(on: bool) {
+    WRITE_SUMMARY.store(on, Ordering::SeqCst);
+}
 /// How long the final pass may take before the meeting's list stays as it was.
 const FINAL_TIMEOUT: Duration = Duration::from_secs(120);
-/// The first message, before anyone speaks: load the tools a lookup needs most (the profile's
-/// `warmup_tools`; their schemas are deferred, fetching them costs a round trip in the first
-/// lookup otherwise), then find the meeting in the calendar, if a tool reads one: who is in it
-/// helps with every name said later.
-fn warmup(tools: &[String], now: &str) -> String {
-    let load = if tools.is_empty() {
-        String::new()
-    } else {
-        format!(
-            " Lade zuerst mit ToolSearch die Werkzeuge, die du am häufigsten brauchst (select:{}).",
-            tools.join(",")
-        )
-    };
-    format!(
-        "Das Meeting beginnt gleich, jetzt ist {now}.{load} Wenn eines deiner Werkzeuge den \
-         Kalender der Person liest: such den Termin, der gerade läuft oder in den nächsten 15 \
-         Minuten beginnt, und gib eine Karte dazu: Titel, wer teilnimmt (mit Firma), worum es \
-         laut Beschreibung geht, und mit einer oder zwei schnellen Suchen, was deine Quellen über \
-         die Teilnehmenden von außen und ihre Firma wissen (Stand, letzter Kontakt, offene \
-         Punkte). Merk dir die Namen für später. Ohne Kalender oder ohne Termin: such nichts \
-         weiter und antworte nur mit -"
-    )
-}
-/// How often the sources are read, levels sent, live text refreshed.
+/// The same on the local model, which reads a whole transcript at a few hundred tokens a second.
+pub(crate) const LOCAL_FINAL_TIMEOUT: Duration = Duration::from_secs(300);
 const TICK: Duration = Duration::from_millis(100);
 const STATUS_EVERY: Duration = Duration::from_millis(250);
 const LIVE_EVERY: Duration = Duration::from_millis(900);
@@ -77,15 +75,11 @@ fn feed_now(words: usize, asked: bool, paused: Duration) -> bool {
         || paused >= FEED_LONG_PAUSE
 }
 
-// Read access to the profile's `souffleur.allowed_tools` goes without asking: the meeting is
-// live, a permission check per lookup costs seconds. Everything else follows the user's own
-// Claude Code settings.
-//
-// Read-only is only asked for in the prompt for now (thomas, 2026-11-03: the feature is still being
-// discussed). Harder would be `--permission-mode dontAsk` with an allowlist of the read tools only
-// (search_*, get_*, list_*, read_*, `Bash(gh … view/list/search)`), so a write fails whatever
-// the model does — worth it before others use it, and because people in the meeting speak into
-// the agent's input.
+// The profile's `souffleur.allowed_tools` run without asking: the meeting is live, a permission
+// check per lookup costs seconds. Everything else is refused (`--permission-mode dontAsk`), so
+// read-only holds whatever the model does when the profile lists only read tools (`search_*`,
+// `get_*`, `list_*`, `read_*` of each server rather than the whole `mcp__<server>`): people in
+// the meeting speak into the agent's input. The prompt asks for read-only too.
 #[derive(Debug)]
 pub enum Update {
     Line(MeetingLine),
@@ -93,6 +87,18 @@ pub enum Update {
     Status(MeetingStatus),
     /// "Das Wichtigste": the agent's new list of the meeting's key facts.
     Highlights(Vec<String>),
+    /// The briefing (preparation), new or changed; None: thrown away.
+    Brief(Option<MeetingBrief>),
+    /// After the meeting: what the agent proposes to record (replaces any before).
+    Proposals(Vec<brief::Proposal>),
+    /// After the meeting: its minutes (Markdown), also saved beside the transcript.
+    Summary(String),
+    /// A proposal was applied (`ok`, the link) or failed (the reason).
+    Applied {
+        id: usize,
+        ok: bool,
+        result: String,
+    },
     /// The meeting stopped: the reason when it was not asked to, and what "Fortsetzen" needs.
     Ended {
         problem: Option<String>,
@@ -111,6 +117,8 @@ pub struct Resume {
     pub lines: usize,
     pub cards: usize,
     pub started: f64,
+    /// The voices told apart so far: "Sprecher 2" stays the same person after "Fortsetzen".
+    pub speakers: Option<Speakers>,
 }
 
 pub type Sink = Arc<dyn Fn(Update) + Send + Sync>;
@@ -125,6 +133,8 @@ pub struct Setup {
     pub replay: Option<PathBuf>,
     /// "Fortsetzen": the meeting before goes on (same transcript, same agent).
     pub resume: Option<Resume>,
+    /// The briefing, made before or while the meeting starts; the agent gets it once it is ready.
+    pub brief: BriefSlot,
 }
 
 /// A running meeting; dropping it stops it.
@@ -266,7 +276,7 @@ pub fn start(setup: Setup, sink: Sink) -> Handle {
 }
 
 /// Unix seconds with fraction.
-fn now() -> f64 {
+pub(crate) fn now() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
@@ -523,13 +533,21 @@ pub fn cards(answer: &str) -> Vec<(String, String)> {
     let mut body = String::new();
     let mut flush = |title: &mut Option<String>, body: &mut String| {
         let text = body.trim().to_string();
-        if title.is_some() || !text.is_empty() {
-            out.push((title.take().unwrap_or_default(), text));
+        // A bare "## " with nothing under it (a small model writes one now and then) is no card.
+        let title = title.take().unwrap_or_default();
+        if !title.is_empty() || !text.is_empty() {
+            out.push((title, text));
         }
         body.clear();
     };
     for line in answer.lines() {
         let trimmed = line.trim_start();
+        // A heading without a title ("##") ends the card before it too.
+        let trimmed = if matches!(trimmed.trim_end(), "#" | "##" | "###") {
+            "## "
+        } else {
+            trimmed
+        };
         if let Some(heading) = trimmed
             .strip_prefix("## ")
             .or_else(|| trimmed.strip_prefix("### "))
@@ -600,12 +618,18 @@ pub fn activity(tool: &str, input: &Value) -> String {
     match server {
         Some("crm") => pick("Sucht im CRM", "Searching the CRM").into(),
         Some("notion") => pick("Sucht in Notion", "Searching Notion").into(),
-        Some(s) if s.contains("Slack") => pick("Sucht in Slack", "Searching Slack").into(),
-        Some(s) if s.contains("Gmail") => pick("Sucht in Gmail", "Searching Gmail").into(),
-        Some(s) if s.contains("Calendar") => {
+        Some(s) if s.to_lowercase().contains("slack") => {
+            pick("Sucht in Slack", "Searching Slack").into()
+        }
+        Some(s) if s.to_lowercase().contains("gmail") => {
+            pick("Sucht in Gmail", "Searching Gmail").into()
+        }
+        Some(s) if s.to_lowercase().contains("calendar") => {
             pick("Schaut in den Kalender", "Checking the calendar").into()
         }
-        Some(s) if s.contains("Google") => pick("Sucht in Drive", "Searching Drive").into(),
+        Some(s) if s.contains("Google") || s == "drive" || s == "docs" || s == "sheets" => {
+            pick("Sucht in Drive", "Searching Drive").into()
+        }
         Some(s) => format!(
             "{} {}",
             pick("Fragt", "Asking"),
@@ -640,8 +664,23 @@ fn local(unix: f64) -> (i32, u32, u32, u32, u32) {
     crate::platform::local_time(unix)
 }
 
-fn who_label(who: &str) -> &'static str {
-    if who == "me" { "Ich" } else { "Andere" }
+/// "Ich", "Sprecher 2" (one of the others, told apart by voice) or "Andere".
+pub fn who_label(who: &str, speaker: Option<usize>) -> String {
+    match (who, speaker) {
+        ("me", _) => "Ich".into(),
+        (_, Some(n)) => format!("Sprecher {n}"),
+        _ => "Andere".into(),
+    }
+}
+
+/// The transcript's second line: what the labels mean.
+fn legend(speakers: bool) -> &'static str {
+    if speakers {
+        "Mitschrift des Souffleurs (Dictate). Ich = Mikrofon, Sprecher 1, 2, … = die Stimmen im Ton \
+         des Macs, nach Klang unterschieden (ohne Namen; Andere = nicht zugeordnet)."
+    } else {
+        "Mitschrift des Souffleurs (Dictate). Ich = Mikrofon, Andere = Ton des Macs."
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -653,7 +692,7 @@ struct Transcript {
 }
 
 impl Transcript {
-    fn create(folder: &Path, started: f64) -> Self {
+    fn create(folder: &Path, started: f64, speakers: bool) -> Self {
         let (y, mo, d, h, mi) = local(started);
         let path = folder.join(format!("{y}-{mo:02}-{d:02} {h:02}-{mi:02}.md"));
         let file = std::fs::create_dir_all(folder)
@@ -665,7 +704,8 @@ impl Transcript {
             path: path.clone(),
         };
         t.write(&format!(
-            "# Meeting {d:02}.{mo:02}.{y} {h:02}:{mi:02}\n\nMitschrift des Souffleurs (Dictate). Ich = Mikrofon, Andere = Ton des Macs.\n\n"
+            "# Meeting {d:02}.{mo:02}.{y} {h:02}:{mi:02}\n\n{}\n\n",
+            legend(speakers)
         ));
         if t.file.is_some() {
             eprintln!("souffleur: transcript {}", path.display());
@@ -708,7 +748,7 @@ impl Transcript {
         self.write(&format!(
             "**{} {}:** {}\n\n",
             clock(line.at),
-            who_label(&line.who),
+            who_label(&line.who, line.speaker),
             line.text
         ));
     }
@@ -728,6 +768,37 @@ impl Transcript {
             text.push_str(&format!("> {l}\n"));
         }
         text.push('\n');
+        self.write(&text);
+    }
+
+    /// The briefing, where the agent got it.
+    fn brief(&mut self, brief: &MeetingBrief) {
+        let mut text = format!(
+            "> **{}:** {}\n>\n",
+            crate::text::pick("Vorbereitung", "Briefing"),
+            brief.title
+        );
+        for s in &brief.sections {
+            text.push_str(&format!("> ### {}\n", s.heading));
+            for l in s.body.lines() {
+                text.push_str(&format!("> {l}\n"));
+            }
+            text.push_str(">\n");
+        }
+        text.push('\n');
+        self.write(&text);
+    }
+
+    /// The person's note on the meeting ("Mit wem? Worum geht's?"): kept with the meeting, here
+    /// in its transcript on this computer and nowhere else.
+    fn note(&mut self, note: &str) {
+        let note = note.trim();
+        if note.is_empty() {
+            return;
+        }
+        let mut text = format!("> **{}:** ", crate::text::pick("Notiz", "Note"));
+        text.push_str(&note.replace('\n', "\n> "));
+        text.push_str("\n\n");
         self.write(&text);
     }
 
@@ -848,6 +919,8 @@ fn tidy_lines(text: &str, clean: impl FnOnce(&[String]) -> Vec<String>) -> (Stri
 
 enum Turn {
     Warmup,
+    /// The briefing handed over mid-meeting: context, no card.
+    Brief,
     Listen,
     Ask {
         card: usize,
@@ -869,6 +942,13 @@ struct Shared {
     stopping: AtomicBool,
     /// The agent's Claude Code session, for "Fortsetzen".
     session: Mutex<Option<String>>,
+    config: Config,
+    /// The briefing the agent has (for a lookup's context).
+    brief: Mutex<Option<MeetingBrief>>,
+    /// The person's note on the meeting (for a lookup's context).
+    note: Mutex<String>,
+    /// The cards shown so far, one line each, for a conversation that takes over.
+    shown: Mutex<Vec<String>>,
 }
 
 impl Shared {
@@ -884,6 +964,13 @@ impl Shared {
     fn card(&self, card: MeetingCard) {
         if !card.pending && !(card.title.is_empty() && card.body.is_empty()) {
             self.transcript.lock().unwrap().card(&card);
+            let first = card.body.lines().next().unwrap_or_default().trim();
+            let line = match (card.title.trim(), &card.question) {
+                (_, Some(q)) => format!("[Frage] {q}: {first}"),
+                ("", _) => first.to_string(),
+                (title, _) => format!("{title}: {first}"),
+            };
+            self.shown.lock().unwrap().push(line);
         }
         (self.sink)(Update::Card(card));
     }
@@ -933,7 +1020,7 @@ pub fn agent_path() -> std::ffi::OsString {
     std::env::join_paths(dirs).unwrap_or_default()
 }
 
-fn agent_folder(config: &Config) -> PathBuf {
+pub(crate) fn agent_folder(config: &Config) -> PathBuf {
     crate::profile::current().agent_folder(&config.meeting_folder)
 }
 
@@ -966,14 +1053,69 @@ pub fn prompt(config: &Config) -> String {
     prompt
 }
 
-struct Agent {
-    child: Child,
-    input: ChildStdin,
+/// The meeting's agent: Claude Code with the profile's tools, or the local model without any.
+enum Agent {
+    Claude(ClaudeAgent),
+    Local(local::LocalAgent),
 }
 
 impl Agent {
-    /// A new agent, or with `session` the one of the meeting before ("Fortsetzen").
-    fn start(config: &Config, shared: Arc<Shared>, session: Option<&str>) -> Result<Self> {
+    fn send(&mut self, text: &str) -> Result<()> {
+        match self {
+            Agent::Claude(agent) => agent.send(text),
+            Agent::Local(agent) => agent.send(text),
+        }
+    }
+
+    /// The briefing, ready while the meeting runs, for the local model: a new context. (A
+    /// Claude agent gets it in the system prompt of a fresh conversation, see `run`.)
+    fn brief(&mut self, brief: &MeetingBrief) -> Result<()> {
+        match self {
+            Agent::Claude(_) => Ok(()),
+            Agent::Local(agent) => agent.turn(&local_start(), Some(live_context(brief))),
+        }
+    }
+}
+
+/// What the local model knows of a briefing: the live context the preparation wrote for it, else
+/// the briefing itself.
+fn live_context(brief: &MeetingBrief) -> String {
+    if brief.live.trim().is_empty() {
+        brief::markdown(brief)
+    } else {
+        brief.live.trim().to_string()
+    }
+}
+
+/// The local model's first message: it only loads the prompt.
+fn local_start() -> String {
+    format!(
+        "{} {}. {}",
+        crate::text::pick(
+            "Das Meeting beginnt gleich, jetzt ist",
+            "The meeting starts now, it is"
+        ),
+        when(now()),
+        crate::text::pick("Antworte nur mit -", "Answer only with -")
+    )
+}
+
+struct ClaudeAgent {
+    child: Child,
+    input: ChildStdin,
+    /// Set when a fresh conversation took over: its end is no problem then.
+    retired: Arc<AtomicBool>,
+}
+
+impl ClaudeAgent {
+    /// A new agent with `system` as its whole system prompt (see `live.rs`), or with `session`
+    /// the one of the meeting before ("Fortsetzen").
+    fn start(
+        config: &Config,
+        shared: Arc<Shared>,
+        session: Option<&str>,
+        system: &str,
+    ) -> Result<Self> {
         let binary = claude_binary().ok_or_else(|| {
             anyhow!(
                 "{}",
@@ -983,8 +1125,6 @@ impl Agent {
                 )
             )
         })?;
-        let path = agent_path();
-        let souffleur = crate::profile::current().souffleur.clone();
         let mut command = Command::new(&binary);
         command
             .args([
@@ -995,21 +1135,16 @@ impl Agent {
                 "stream-json",
             ])
             .args(["--verbose", "--include-partial-messages"])
-            .args(["--model", config.meeting_model.trim()])
-            .args(["--append-system-prompt", &prompt(config)])
-            // Only the built-in tools it may use: the others' descriptions were a third of the
-            // context every turn re-reads.
-            .args(["--tools", &souffleur.builtin_tools()]);
+            .args(["--model", config.claude_model()])
+            .args(["--system-prompt", system])
+            .args(live::bare_args());
         if let Some(session) = session {
             command.args(["--resume", session]);
         }
         command
-            // Last: the list takes every argument after it.
-            .arg("--allowedTools")
-            .args(&souffleur.allowed_tools)
-            .current_dir(agent_folder(config))
-            .env("PATH", path)
-            // Thinking costs seconds before every answer; a lookup in a meeting needs speed.
+            .current_dir(live::folder())
+            .env("PATH", agent_path())
+            // Thinking costs seconds before every answer; a meeting needs speed.
             .env(
                 "MAX_THINKING_TOKENS",
                 std::env::var("DICTATE_MEETING_THINKING").unwrap_or_else(|_| "0".into()),
@@ -1037,14 +1172,22 @@ impl Agent {
                 }
             });
         }
-        std::thread::spawn(move || read_agent(output, shared, tail));
+        let retired = Arc::new(AtomicBool::new(false));
+        {
+            let retired = retired.clone();
+            std::thread::spawn(move || read_agent(output, shared, tail, retired));
+        }
         eprintln!(
-            "souffleur: agent {} ({}) in {}",
+            "souffleur: agent {} ({}), system prompt {} characters",
             binary.display(),
-            config.meeting_model,
-            agent_folder(config).display()
+            config.claude_model(),
+            system.len()
         );
-        Ok(Agent { child, input })
+        Ok(ClaudeAgent {
+            child,
+            input,
+            retired,
+        })
     }
 
     fn send(&mut self, text: &str) -> Result<()> {
@@ -1055,14 +1198,20 @@ impl Agent {
     }
 }
 
-impl Drop for Agent {
+impl Drop for ClaudeAgent {
     fn drop(&mut self) {
+        self.retired.store(true, Ordering::SeqCst);
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
 
-fn read_agent(output: impl Read, shared: Arc<Shared>, tail: Arc<Mutex<VecDeque<String>>>) {
+fn read_agent(
+    output: impl Read,
+    shared: Arc<Shared>,
+    tail: Arc<Mutex<VecDeque<String>>>,
+    retired: Arc<AtomicBool>,
+) {
     for line in BufReader::new(output).lines().map_while(Result::ok) {
         let Ok(event) = serde_json::from_str::<Value>(&line) else {
             continue;
@@ -1107,7 +1256,7 @@ fn read_agent(output: impl Read, shared: Arc<Shared>, tail: Arc<Mutex<VecDeque<S
             _ => {}
         }
     }
-    if shared.stopping.load(Ordering::SeqCst) {
+    if shared.stopping.load(Ordering::SeqCst) || retired.load(Ordering::SeqCst) {
         return;
     }
     let why = tail
@@ -1144,7 +1293,7 @@ fn asked(shared: &Shared) -> Option<(usize, String, f64)> {
 fn draft(shared: &Shared, delta: &str) {
     let warmup = matches!(
         shared.turns.lock().unwrap().front(),
-        Some(Turn::Warmup) | None
+        Some(Turn::Warmup) | Some(Turn::Brief) | None
     );
     let ask = asked(shared);
     let mut draft = shared.draft.lock().unwrap();
@@ -1192,7 +1341,22 @@ fn draft(shared: &Shared, delta: &str) {
     }
 }
 
-fn finish_turn(shared: &Shared, event: &Value) {
+/// A result event's tokens and cost for the log: "in 1200 + cache 30000 read / 0 written, out 80,
+/// $0.0123" (Claude Code reports the cost of the whole session so far in a long-running one).
+pub(crate) fn usage(event: &Value) -> String {
+    let u = &event["usage"];
+    let n = |key: &str| u[key].as_u64().unwrap_or_default();
+    format!(
+        "in {} + cache {} read / {} written, out {}, ${:.4}",
+        n("input_tokens"),
+        n("cache_read_input_tokens"),
+        n("cache_creation_input_tokens"),
+        n("output_tokens"),
+        event["total_cost_usd"].as_f64().unwrap_or_default()
+    )
+}
+
+fn finish_turn(shared: &Arc<Shared>, event: &Value) {
     let turn = shared.turns.lock().unwrap().pop_front();
     let shown = std::mem::take(&mut shared.draft.lock().unwrap().ids);
     shared.draft.lock().unwrap().text.clear();
@@ -1200,9 +1364,10 @@ fn finish_turn(shared: &Shared, event: &Value) {
     let failed = event["is_error"].as_bool().unwrap_or(false)
         || event["subtype"].as_str().is_some_and(|s| s != "success");
     eprintln!(
-        "souffleur agent: turn {:.1} s, {}",
+        "souffleur agent: turn {:.1} s, {}, {}",
         event["duration_ms"].as_f64().unwrap_or_default() / 1000.0,
-        if failed { "failed" } else { "ok" }
+        if failed { "failed" } else { "ok" },
+        usage(event)
     );
     let at = now();
     let mut ids = shown.into_iter();
@@ -1220,11 +1385,22 @@ fn finish_turn(shared: &Shared, event: &Value) {
     match turn {
         // The warm-up's card is the meeting from the calendar; key facts come from the meeting.
         Some(Turn::Warmup) => list = None,
-        None => {
+        Some(Turn::Brief) | None => {
             found.clear();
             list = None;
         }
         Some(Turn::Listen) => {}
+        Some(Turn::Ask {
+            card,
+            question: q,
+            at: asked,
+        }) if !failed && text.trim().starts_with(live::LOOKUP) => {
+            // It needs the sources: a run with the tools answers into the same card.
+            eprintln!("souffleur: the question needs a lookup");
+            live::lookup(shared.clone(), card, q, asked);
+            found.clear();
+            list = None;
+        }
         Some(Turn::Ask {
             card,
             question: q,
@@ -1325,6 +1501,58 @@ struct Source {
     line: Option<usize>,
     live_at: Instant,
     live_text: String,
+    /// The others' voices, when the speaker model runs.
+    voices: Option<Voices>,
+}
+
+/// Telling the others apart: the embedding model (the Swift helper) and the voices so far.
+struct Voices {
+    embedder: Embedder,
+    speakers: Speakers,
+}
+
+impl Voices {
+    /// The speaker model, if it is installed and starts; `None` = the lines stay "Andere".
+    fn load(speakers: Option<Speakers>) -> Option<Self> {
+        let bundle = crate::speakers::bundle();
+        if !crate::speakers::installed(&bundle) {
+            eprintln!(
+                "souffleur: no speaker model, the others stay \"Andere\" (`dictate model download {}`)",
+                crate::speakers::MODEL
+            );
+            return None;
+        }
+        match Embedder::load(&bundle) {
+            Ok(embedder) => Some(Voices {
+                embedder,
+                speakers: speakers.unwrap_or_default(),
+            }),
+            Err(e) => {
+                eprintln!("souffleur: speaker model: {e:#}");
+                None
+            }
+        }
+    }
+
+    /// The speaker of one final utterance (16 kHz), `None` when the model fails on it.
+    fn speaker(&mut self, samples: &[f32], speech_seconds: f32) -> Option<usize> {
+        let started = Instant::now();
+        let embedding = self
+            .embedder
+            .embed(samples)
+            .map_err(|e| eprintln!("souffleur: speaker: {e:#}"))
+            .ok()?;
+        let assigned = self.speakers.assign(&embedding, speech_seconds)?;
+        if assigned.new {
+            eprintln!(
+                "souffleur: new voice, Sprecher {} ({:.1} s of speech, {} ms)",
+                assigned.speaker,
+                speech_seconds,
+                started.elapsed().as_millis()
+            );
+        }
+        Some(assigned.speaker)
+    }
 }
 
 impl Source {
@@ -1335,6 +1563,7 @@ impl Source {
             line: None,
             live_at: Instant::now(),
             live_text: String::new(),
+            voices: None,
         }
     }
 }
@@ -1346,10 +1575,88 @@ struct Lines {
     last_final: Instant,
     /// Recent final lines of the others, for the echo check: (end, text).
     others: VecDeque<(f64, String)>,
+    /// Everything sent to the agent: (when, text), for a conversation that takes over.
+    log: Vec<(f64, String)>,
 }
 
 fn to_model(samples: &[f32], rate: u32) -> Vec<f32> {
     resample(samples.to_vec(), rate, MODEL_RATE).unwrap_or_default()
+}
+
+/// The Claude agent's rolling window: see `live.rs`.
+struct Window {
+    summary: String,
+    /// `log[..summarized]` is in the summary.
+    summarized: usize,
+    /// A summary being written: up to which line, and its answer.
+    writing: Option<(usize, Receiver<Result<String>>)>,
+    /// When the current conversation started.
+    since: Instant,
+    /// A briefing came: take over as soon as the agent is free.
+    brief: bool,
+    /// A summary is ready: take over as soon as the agent is free.
+    due: bool,
+}
+
+impl Window {
+    /// One step of the main loop: takes a finished summary, starts one when it is time;
+    /// `Some(lines)` when a fresh conversation should take over now, with those lines (all
+    /// after the summary) word for word.
+    fn step(&mut self, config: &Config, log: &[(f64, String)], busy: bool) -> Option<Vec<String>> {
+        if let Some((upto, answer)) = &self.writing {
+            match answer.try_recv() {
+                Ok(Ok(summary)) => {
+                    self.summary = summary;
+                    self.summarized = *upto;
+                    self.writing = None;
+                    self.due = true;
+                }
+                Ok(Err(e)) => {
+                    eprintln!("souffleur: summary: {e:#}");
+                    self.writing = None;
+                    // Try again a little later.
+                    self.since = Instant::now();
+                }
+                Err(_) => {}
+            }
+        }
+        if self.writing.is_none() && !self.due && self.since.elapsed() >= live::rotate_every() {
+            let cut = now() - live::window().as_secs_f64();
+            let upto = log.partition_point(|(at, _)| *at < cut);
+            if upto > self.summarized {
+                let lines: Vec<String> = log[self.summarized..upto]
+                    .iter()
+                    .map(|(_, t)| t.clone())
+                    .collect();
+                let (send, receive) = mpsc::channel();
+                let config = config.clone();
+                let summary = self.summary.clone();
+                std::thread::spawn(move || {
+                    let started = Instant::now();
+                    let result = live::summarize(&config, &summary, &lines);
+                    eprintln!(
+                        "souffleur: summary of {} messages in {:.1} s",
+                        lines.len(),
+                        started.elapsed().as_secs_f32()
+                    );
+                    let _ = send.send(result);
+                });
+                self.writing = Some((upto, receive));
+            }
+        }
+        if !(self.due || self.brief) || self.writing.is_some() || busy {
+            return None;
+        }
+        self.due = false;
+        self.brief = false;
+        self.since = Instant::now();
+        Some(
+            log[self.summarized.min(log.len())..]
+                .iter()
+                .map(|(_, t)| t.clone())
+                .collect(),
+        )
+    }
 }
 
 fn run(
@@ -1358,7 +1665,11 @@ fn run(
     asked: Receiver<String>,
     stop: &AtomicBool,
 ) -> Result<Option<Resume>> {
-    let config = setup.config;
+    // A local model: which one, and loading it now; a server that does not answer ends the
+    // meeting at once with a sentence that says how to fix it.
+    let config = crate::local_model::resolve(&setup.config)?;
+    crate::local_model::warm_up(&config);
+    crate::material::refresh(&config);
     let resume = setup.resume;
     let started = resume.as_ref().map_or_else(now, |r| r.started);
     let shared = Arc::new(Shared {
@@ -1377,7 +1688,12 @@ fn run(
         cards: AtomicUsize::new(resume.as_ref().map_or(0, |r| r.cards)),
         transcript: Mutex::new(match &resume {
             Some(r) => Transcript::reopen(&r.transcript, now()),
-            None => Transcript::create(&setup.folder, started),
+            None => Transcript::create(
+                &setup.folder,
+                started,
+                (config.meeting_system_audio || setup.replay.is_some())
+                    && crate::speakers::installed(&crate::speakers::bundle()),
+            ),
         }),
         draft: Mutex::new(Draft {
             text: String::new(),
@@ -1391,29 +1707,72 @@ fn run(
         ),
         stopping: AtomicBool::new(false),
         session: Mutex::new(resume.as_ref().and_then(|r| r.session.clone())),
+        config: config.clone(),
+        brief: Mutex::new(None),
+        note: Mutex::new(String::new()),
+        shown: Mutex::new(Vec::new()),
     });
     shared.status(|_| {});
 
     // The agent first: it takes a few seconds to connect its tools, the audio is quick. Going
     // on, it is the agent of before, which knows the meeting so far.
     let session = shared.session.lock().unwrap().clone();
-    let mut agent = match Agent::start(&config, shared.clone(), session.as_deref()) {
-        Ok(mut agent) => {
-            if session.is_none() {
-                shared.turns.lock().unwrap().push_back(Turn::Warmup);
-                agent.send(&warmup(
-                    &crate::profile::current().souffleur.warmup_tools,
-                    &when(now()),
-                ))?;
+    let mut agent = if config.local_meeting() {
+        // No Claude Code: the briefing's live context is all the local model knows.
+        let ready = {
+            let mut slot = setup.brief.lock().unwrap();
+            let ready = slot.ready().cloned();
+            if ready.is_some() {
+                slot.given = true;
             }
-            Some(agent)
+            ready
+        };
+        if let Some(b) = &ready {
+            shared.transcript.lock().unwrap().brief(b);
         }
-        Err(e) => {
-            shared.status(|s| {
-                s.agent = "problem".into();
-                s.problem = format!("{e:#}");
-            });
-            None
+        let agent =
+            local::LocalAgent::start(&config, shared.clone(), ready.as_ref().map(live_context));
+        shared.turns.lock().unwrap().push_back(Turn::Warmup);
+        agent.send(&local_start())?;
+        Some(Agent::Local(agent))
+    } else {
+        // Claude, lean (`live.rs`): the briefing is in its system prompt, so it comes first.
+        let ready = {
+            let mut slot = setup.brief.lock().unwrap();
+            let ready = slot.ready().cloned();
+            if ready.is_some() {
+                slot.given = true;
+            }
+            ready
+        };
+        if let Some(b) = &ready
+            && session.is_none()
+        {
+            shared.transcript.lock().unwrap().brief(b);
+        }
+        *shared.brief.lock().unwrap() = ready.clone();
+        let note = setup.brief.lock().unwrap().note.clone();
+        let system = live::system_prompt(&config, ready.as_ref(), &note);
+        if session.is_none() {
+            shared.transcript.lock().unwrap().note(&note);
+        }
+        *shared.note.lock().unwrap() = note;
+        match ClaudeAgent::start(&config, shared.clone(), session.as_deref(), &system) {
+            Ok(mut agent) => {
+                if session.is_none() {
+                    // Loads the system prompt into the cache before anyone speaks.
+                    shared.turns.lock().unwrap().push_back(Turn::Warmup);
+                    agent.send(&local_start())?;
+                }
+                Some(Agent::Claude(agent))
+            }
+            Err(e) => {
+                shared.status(|s| {
+                    s.agent = "problem".into();
+                    s.problem = format!("{e:#}");
+                });
+                None
+            }
         }
     };
 
@@ -1423,11 +1782,12 @@ fn run(
     }
     let mut asr = Asr::load(&model_dir)?;
     asr.set_language(&config.language);
+    let vocabulary = config.meeting_vocabulary();
     asr.set_boost(
-        &config.vocabulary(),
+        &vocabulary,
         config.boost_vocabulary.then_some(config.boost_weight),
     );
-    let corrector = Corrector::load(&setup.replacements, &config.vocabulary());
+    let corrector = Corrector::load(&setup.replacements, &vocabulary);
 
     let replay = setup.replay.is_some();
     let mut system = None;
@@ -1435,7 +1795,9 @@ fn run(
     let recorder = match &setup.replay {
         Some(path) => {
             let clip = crate::audio::read_wav(path)?;
-            others = Some(Source::new("others", clip.rate, now()));
+            let mut source = Source::new("others", clip.rate, now());
+            source.voices = Voices::load(resume.as_ref().and_then(|r| r.speakers.clone()));
+            others = Some(source);
             system = Some(Others::Replay(Replay {
                 samples: clip.samples,
                 rate: clip.rate,
@@ -1455,7 +1817,9 @@ fn run(
     if config.meeting_system_audio && !replay {
         match crate::platform::system_audio::SystemAudio::start() {
             Ok(s) => {
-                others = Some(Source::new("others", s.rate, now()));
+                let mut source = Source::new("others", s.rate, now());
+                source.voices = Voices::load(resume.as_ref().and_then(|r| r.speakers.clone()));
+                others = Some(source);
                 system = Some(Others::Tap(s));
             }
             Err(e) => {
@@ -1474,6 +1838,17 @@ fn run(
         unsent: Vec::new(),
         last_final: Instant::now(),
         others: VecDeque::new(),
+        log: Vec::new(),
+    };
+    // The Claude agent's rolling window (`live.rs`): the summary of log[..summarized], one being
+    // written (its end index and the answer), and when the conversation started.
+    let mut window = Window {
+        summary: String::new(),
+        summarized: 0,
+        writing: None,
+        since: Instant::now(),
+        brief: false,
+        due: false,
     };
     let mut status_at = Instant::now();
     let mut system_heard = false;
@@ -1537,6 +1912,7 @@ fn run(
                 message.push_str("\n\n");
             }
             message.push_str(&format!("[Frage] {question}"));
+            lines.log.push((now(), message.clone()));
             shared
                 .turns
                 .lock()
@@ -1544,6 +1920,70 @@ fn run(
                 .push_back(Turn::Ask { card, question, at });
             agent.send(&message)?;
             shared.status(|s| s.agent = "thinking".into());
+        }
+
+        // A briefing that got ready while the meeting runs: once, when the agent is free.
+        if let Some(agent) = &mut agent
+            && !shared.busy()
+        {
+            let ready = {
+                let mut slot = setup.brief.lock().unwrap();
+                match slot.ready().cloned() {
+                    Some(b) if !slot.given => {
+                        slot.given = true;
+                        Some(b)
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(b) = ready {
+                shared.transcript.lock().unwrap().brief(&b);
+                *shared.brief.lock().unwrap() = Some(b.clone());
+                if matches!(agent, Agent::Local(_)) {
+                    shared.turns.lock().unwrap().push_back(Turn::Brief);
+                    agent.brief(&b)?;
+                } else {
+                    // A fresh conversation with the briefing in its system prompt.
+                    window.brief = true;
+                }
+            }
+        }
+
+        // The Claude agent's window: past `rotate_every`, the lines older than `window` go into
+        // the summary (in the background), then a fresh conversation takes over.
+        if matches!(agent, Some(Agent::Claude(_)))
+            && let Some(next) = window.step(&config, &lines.log, shared.busy())
+        {
+            let note = setup.brief.lock().unwrap().note.clone();
+            let system = live::system_prompt(&config, shared.brief.lock().unwrap().as_ref(), &note);
+            *shared.note.lock().unwrap() = note;
+            match ClaudeAgent::start(&config, shared.clone(), None, &system) {
+                Ok(mut fresh) => {
+                    let recap = live::recap(
+                        started,
+                        &window.summary,
+                        &shared.highlights.lock().unwrap(),
+                        &shared.shown.lock().unwrap(),
+                        &next,
+                    );
+                    let with = match shared.brief.lock().unwrap().as_ref() {
+                        Some(b) if b.quick => "quick briefing",
+                        Some(_) => "briefing",
+                        None => "no briefing",
+                    };
+                    eprintln!(
+                        "souffleur: a fresh conversation takes over at {:.1} s ({} characters of \
+                         recap, {with})",
+                        now() - started,
+                        recap.len()
+                    );
+                    shared.turns.lock().unwrap().push_back(Turn::Brief);
+                    fresh.send(&recap)?;
+                    // The old one goes now; its end is no problem.
+                    agent = Some(Agent::Claude(fresh));
+                }
+                Err(e) => eprintln!("souffleur: fresh conversation: {e:#}"),
+            }
         }
 
         // Said lines go once the agent is free and someone paused (or asked something).
@@ -1562,6 +2002,7 @@ fn run(
                 .is_some_and(|l| l.trim_end().ends_with('?'));
             if feed_now(words, asked, lines.last_final.elapsed()) {
                 let message = std::mem::take(&mut lines.unsent).join("\n");
+                lines.log.push((now(), message.clone()));
                 shared.turns.lock().unwrap().push_back(Turn::Listen);
                 agent.send(&message)?;
                 shared.status(|s| s.agent = "thinking".into());
@@ -1629,6 +2070,36 @@ fn run(
             Ok(None) => eprintln!("souffleur: nothing to keep at the end"),
             Err(e) => eprintln!("souffleur: key facts at the end: {e:#}"),
         }
+        if WRITE_SUMMARY.load(Ordering::SeqCst) {
+            shared.status(|s| {
+                s.activity = crate::text::pick("Protokoll", "Minutes").into();
+            });
+            match summary(&config, &transcript) {
+                Ok(Some(text)) => {
+                    match save_summary(&path, &text) {
+                        Ok(saved) => eprintln!("souffleur: minutes in {}", saved.display()),
+                        Err(e) => eprintln!("souffleur: minutes not saved: {e:#}"),
+                    }
+                    sink(Update::Summary(text));
+                }
+                Ok(None) => eprintln!("souffleur: no minutes, nothing worth writing down"),
+                Err(e) => eprintln!("souffleur: minutes: {e:#}"),
+            }
+        }
+        let souffleur = crate::profile::current().souffleur.clone();
+        if !souffleur.follow_up_prompt.trim().is_empty() && !souffleur.follow_up_tools.is_empty() {
+            shared.status(|s| {
+                s.activity = crate::text::pick("Nachbereitung", "Follow-up").into();
+            });
+            let given = setup.brief.lock().unwrap().ready().cloned();
+            match brief::follow_up(&config, &transcript, given.as_ref(), &list) {
+                Ok(proposals) => {
+                    eprintln!("souffleur: {} proposals", proposals.len());
+                    sink(Update::Proposals(proposals));
+                }
+                Err(e) => eprintln!("souffleur: follow-up: {e:#}"),
+            }
+        }
         shared.status(|s| {
             s.agent = "off".into();
             s.activity = String::new();
@@ -1663,11 +2134,102 @@ fn run(
         lines: lines.next,
         cards: shared.cards.load(Ordering::SeqCst),
         started,
+        speakers: others
+            .and_then(|o| o.voices)
+            .map(|v| v.speakers)
+            .or_else(|| resume.and_then(|r| r.speakers)),
     }))
 }
 
+/// `dictate souffleur speakers <wav>`: the recording cut into utterances as the Souffleur cuts
+/// the Mac's sound, each labelled "Sprecher N" by the speaker model, not in real time and without
+/// transcription or agent. Prints one line per utterance with the time the embedding took; with
+/// `truth` (`start<TAB>end<TAB>speaker` per line) also how often two people got one number
+/// ("merged") and one person several ("split").
+pub fn label_recording(file: &Path, truth: Option<&Path>, mut speakers: Speakers) -> Result<()> {
+    let bundle = crate::speakers::bundle();
+    ensure!(
+        crate::speakers::installed(&bundle),
+        "no speaker model: dictate model download {}",
+        crate::speakers::MODEL
+    );
+    let truth = match truth {
+        Some(path) => crate::speakers::parse_truth(&std::fs::read_to_string(path)?),
+        None => Vec::new(),
+    };
+    let clip = crate::audio::read_wav(file)?;
+    let started = Instant::now();
+    let mut embedder = Embedder::load(&bundle)?;
+    eprintln!(
+        "speaker model loaded in {} ms",
+        started.elapsed().as_millis()
+    );
+    let mut cut = Segmenter::new(clip.rate, 0.0);
+    let mut segments = Vec::new();
+    for chunk in clip.samples.chunks((clip.rate / 10) as usize) {
+        segments.extend(cut.push(chunk));
+    }
+    segments.extend(cut.flush());
+    let (mut times, mut pairs, mut unlabelled) = (Vec::new(), Vec::new(), 0);
+    for segment in &segments {
+        let samples = to_model(&segment.samples, clip.rate);
+        let t = Instant::now();
+        let embedding = embedder.embed(&samples)?;
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        times.push(ms);
+        let real = crate::speakers::who_spoke(&truth, segment.start, segment.end);
+        let Some(assigned) = speakers.assign(&embedding, segment.speech_seconds) else {
+            println!(
+                "{:7.1}–{:<7.1} {:>4.1} s speech  Andere            {ms:4.0} ms{}",
+                segment.start,
+                segment.end,
+                segment.speech_seconds,
+                real.map(|r| format!("  ({r})")).unwrap_or_default()
+            );
+            unlabelled += 1;
+            continue;
+        };
+        if let Some(real) = real {
+            pairs.push((real.to_string(), assigned.speaker));
+        }
+        println!(
+            "{:7.1}–{:<7.1} {:>4.1} s speech  Sprecher {:<2} {:>5} {:4.0} ms{}",
+            segment.start,
+            segment.end,
+            segment.speech_seconds,
+            assigned.speaker,
+            if assigned.new {
+                "new".to_string()
+            } else {
+                format!("{:.2}", assigned.similarity)
+            },
+            ms,
+            real.map(|r| format!("  ({r})")).unwrap_or_default()
+        );
+    }
+    times.sort_by(f64::total_cmp);
+    if let (Some(median), Some(max)) = (times.get(times.len() / 2), times.last()) {
+        println!(
+            "{} utterances ({unlabelled} \"Andere\": too short or a first odd one), {} voices; embedding median {median:.0} ms, max {max:.0} ms; helper {} MB",
+            segments.len(),
+            speakers.count(),
+            embedder
+                .memory_mb()
+                .map_or("?".into(), |m| format!("{m:.0}"))
+        );
+    }
+    if !pairs.is_empty() {
+        let score = crate::speakers::score(&pairs);
+        println!(
+            "against the truth: {} speakers, {} numbers; of {} numbered utterances {} under another's number, {} extra numbers",
+            score.speakers, score.labels, score.utterances, score.merged, score.split
+        );
+    }
+    Ok(())
+}
+
 /// Now, for the agent: "Donnerstag, 12.11.2026, 11:05 (UTC+01:00)".
-fn when(unix: f64) -> String {
+pub(crate) fn when(unix: f64) -> String {
     let (y, mo, d, h, mi) = local(unix);
     let days = days_from_civil(y, mo, d);
     let weekday = crate::text::pick(
@@ -1719,7 +2281,6 @@ fn final_highlights(
     transcript: &str,
     list: &[String],
 ) -> Result<Option<Vec<String>>> {
-    let binary = claude_binary().context("Claude Code not found")?;
     let language = crate::text::pick("German", "English");
     let mut input = FINAL_PROMPT
         .replace("{language}", language)
@@ -1733,11 +2294,22 @@ fn final_highlights(
             input.push_str(&format!("- {l}\n"));
         }
     }
+    let out = ask_without_tools(config, input)?;
+    Ok(final_list(&out))
+}
+
+/// One `claude -p` without tools on `input` (the final passes), or the local model when the
+/// meeting ran on it: its answer, at most FINAL_TIMEOUT (LOCAL_FINAL_TIMEOUT locally).
+pub(crate) fn ask_without_tools(config: &Config, input: String) -> Result<String> {
+    if config.local_meeting() {
+        return crate::local_model::ask(config, &input, 1500, LOCAL_FINAL_TIMEOUT);
+    }
+    let binary = claude_binary().context("Claude Code not found")?;
     let mut child = Command::new(&binary)
         .args(["-p", "--output-format", "text", "--no-session-persistence"])
-        .args(["--tools", ""])
-        .args(["--model", config.meeting_model.trim()])
-        .current_dir(std::env::temp_dir())
+        .args(live::bare_args())
+        .args(["--model", config.claude_model()])
+        .current_dir(live::folder())
         .env("PATH", agent_path())
         .env("MAX_THINKING_TOKENS", "0")
         .stdin(Stdio::piped())
@@ -1773,7 +2345,54 @@ fn final_highlights(
         "claude: {}",
         out.lines().last().unwrap_or("failed")
     );
-    Ok(final_list(&out))
+    Ok(out)
+}
+
+/// The minutes of the meeting (`meeting-summary-prompt.txt`); None when it had nothing to keep.
+fn summary(config: &Config, transcript: &str) -> Result<Option<String>> {
+    let (title, topics, decisions, tasks, open) = crate::text::pick(
+        ("Protokoll", "Themen", "Entscheidungen", "Aufgaben", "Offen"),
+        ("Minutes", "Topics", "Decisions", "Tasks", "Open"),
+    );
+    let mut input = crate::prompts::get("summary", SUMMARY_PROMPT)
+        .replace("{language}", crate::text::pick("German", "English"))
+        .replace("{title}", title)
+        .replace("{topics}", topics)
+        .replace("{decisions}", decisions)
+        .replace("{tasks}", tasks)
+        .replace("{open}", open);
+    input.push_str("\n<transcript>\n");
+    input.push_str(without_closing_highlights(transcript).trim());
+    input.push_str("\n</transcript>\n");
+    Ok(summary_text(&ask_without_tools(config, input)?))
+}
+
+/// The summary pass's answer, trimmed; None for "-" or nothing.
+fn summary_text(answer: &str) -> Option<String> {
+    let text = answer.trim();
+    (!text.is_empty() && text != "-").then(|| text.to_string())
+}
+
+/// Where a meeting's minutes go: `Protokolle/` beside its transcript, same name (the folder is
+/// not listed as meetings).
+pub fn summary_path(transcript: &Path) -> PathBuf {
+    let dir = transcript.parent().unwrap_or(Path::new("."));
+    dir.join(crate::text::pick("Protokolle", "Minutes"))
+        .join(transcript.file_name().unwrap_or_default())
+}
+
+fn save_summary(transcript: &Path, text: &str) -> Result<PathBuf> {
+    let path = summary_path(transcript);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let name = transcript
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    std::fs::write(&path, format!("# {name}\n\n{}\n", text.trim()))?;
+    Ok(path)
 }
 
 /// The final pass's answer: the list under the heading, `None` for "-" or no list.
@@ -1815,6 +2434,7 @@ fn live(
     (shared.sink)(Update::Line(MeetingLine {
         id,
         who: src.who.into(),
+        speaker: None,
         at: start,
         text,
         live: true,
@@ -1832,7 +2452,8 @@ fn finish(
 ) {
     let line = src.line.take();
     src.live_text.clear();
-    let text = match asr.transcribe(to_model(&segment.samples, src.cut.rate())) {
+    let samples = to_model(&segment.samples, src.cut.rate());
+    let text = match asr.transcribe(samples.clone()) {
         Ok(text) => crate::correct::drop_filler_words(&corrector.apply(&text)),
         Err(e) => {
             eprintln!("souffleur: transcribe: {e:#}");
@@ -1859,6 +2480,7 @@ fn finish(
             (shared.sink)(Update::Line(MeetingLine {
                 id,
                 who: src.who.into(),
+                speaker: None,
                 at: segment.start,
                 text: String::new(),
                 live: false,
@@ -1870,9 +2492,14 @@ fn finish(
         lines.next += 1;
         lines.next - 1
     });
+    let speaker = src
+        .voices
+        .as_mut()
+        .and_then(|v| v.speaker(&samples, segment.speech_seconds));
     let line = MeetingLine {
         id,
         who: src.who.into(),
+        speaker,
         at: segment.start,
         text: text.clone(),
         live: false,
@@ -1884,7 +2511,7 @@ fn finish(
     }
     lines.unsent.push(format!(
         "[{} {}] {text}",
-        who_label(src.who),
+        who_label(src.who, speaker),
         clock(segment.start)
     ));
     lines.last_final = Instant::now();
@@ -1893,6 +2520,32 @@ fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minutes_go_beside_the_transcript_and_are_not_a_meeting() {
+        assert_eq!(summary_text("  -  "), None);
+        assert_eq!(summary_text(""), None);
+        assert_eq!(
+            summary_text("\n## Themen\n**Budget** war offen.\n").as_deref(),
+            Some("## Themen\n**Budget** war offen.")
+        );
+        let dir = std::env::temp_dir().join(format!("dictate-minutes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let transcript = dir.join("2026-12-08 1000.md");
+        std::fs::write(&transcript, "# Meeting\n\n**10:00 Ich:** Hallo.\n").unwrap();
+        let saved = save_summary(&transcript, "## Themen\n**Budget** war offen.").unwrap();
+        assert_eq!(saved, summary_path(&transcript));
+        assert_eq!(saved.file_name(), transcript.file_name());
+        let text = std::fs::read_to_string(&saved).unwrap();
+        assert!(text.starts_with("# 2026-12-08 1000\n\n## Themen"));
+        assert_eq!(saved_names(&dir), ["2026-12-08 1000"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn saved_names(dir: &Path) -> Vec<String> {
+        saved(dir).into_iter().map(|s| s.name).collect()
+    }
 
     #[test]
     fn tidying_a_transcript_touches_only_spoken_lines() {
@@ -2048,6 +2701,48 @@ mod tests {
     }
 
     #[test]
+    fn labels_for_me_the_speakers_and_the_others() {
+        assert_eq!(who_label("me", None), "Ich");
+        assert_eq!(who_label("me", Some(2)), "Ich");
+        assert_eq!(who_label("others", Some(3)), "Sprecher 3");
+        assert_eq!(who_label("others", None), "Andere");
+    }
+
+    /// The header says what the labels mean; lines carry the speaker's number, and the saved
+    /// meeting reads back as before (`list` counts the lines whatever the label).
+    #[test]
+    fn transcript_with_speakers() {
+        let dir = std::env::temp_dir().join(format!("dictate-speakers-md-{}", std::process::id()));
+        let mut t = Transcript::create(&dir, 1_793_526_480.0, true);
+        let line = |id, who: &str, speaker| MeetingLine {
+            id,
+            who: who.into(),
+            speaker,
+            at: 1_793_526_490.0,
+            text: "Hallo zusammen.".into(),
+            live: false,
+        };
+        t.line(&line(0, "others", Some(1)));
+        t.line(&line(1, "me", None));
+        t.line(&line(2, "others", None));
+        let path = t.path.clone();
+        drop(t);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("Sprecher 1, 2, … = die Stimmen im Ton des Macs"));
+        assert!(text.contains(" Sprecher 1:** Hallo zusammen."));
+        assert!(text.contains(" Ich:** Hallo zusammen."));
+        assert!(text.contains(" Andere:** Hallo zusammen."));
+        let saved = saved(&dir);
+        assert_eq!(saved[0].lines, 3);
+        let (_, tidied) = tidy_lines(&text, |l| {
+            l.iter().map(|x| x.replace("Hallo ", "")).collect()
+        });
+        assert_eq!(tidied, 3, "tidying finds the speakers' lines too");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!legend(false).contains("Sprecher"));
+    }
+
+    #[test]
     fn echo_of_the_speakers() {
         assert!(is_echo(
             "wie weit ist Nordlicht mit dem Pilot",
@@ -2087,6 +2782,10 @@ mod tests {
                 ),
                 ("Offene Aufgabe".to_string(), "Angebot schicken".to_string()),
             ]
+        );
+        assert_eq!(
+            cards("## Das Wichtigste\n- a\n\n## \n"),
+            vec![("Das Wichtigste".to_string(), "- a".to_string())]
         );
         assert_eq!(
             cards("Kein Treffer in Notion."),
@@ -2132,21 +2831,6 @@ mod tests {
             !prompt(&config).contains("SOLISTIQ"),
             "the built-in profile is neutral"
         );
-    }
-
-    #[test]
-    fn warmup_loads_the_profiles_tools() {
-        let tools = [
-            "mcp__crm__search".to_string(),
-            "mcp__notion__notion-search".into(),
-        ];
-        let now = "Donnerstag, 12.11.2026, 11:05 (UTC+01:00)";
-        assert!(
-            warmup(&tools, now).contains("(select:mcp__crm__search,mcp__notion__notion-search)")
-        );
-        assert!(!warmup(&[], now).contains("select:"));
-        // The calendar's meeting needs the time.
-        assert!(warmup(&[], now).contains(now));
     }
 
     #[test]

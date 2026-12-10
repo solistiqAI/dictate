@@ -1,0 +1,6 @@
+Write the minutes ("{title}") of the meeting below, in {language}, Markdown, only what the transcript says:
+## {topics}
+## {decisions}
+## {tasks}
+## {open}
+Leave out a part with nothing in it. Nothing worth writing: answer exactly -

@@ -1,0 +1,4 @@
+The assistant in the meeting has no tools. After the briefing, write what it should know, at most {words} words, in {language}:
+
+{marker}
+<who, what, the facts it may need, and what the instructions below ask for>

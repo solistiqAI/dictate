@@ -4,7 +4,7 @@
 	import Row from '../components/Row.svelte';
 	import Segmented from '../components/Segmented.svelte';
 	import Toggle from '../components/Toggle.svelte';
-	import { send } from '../lib/bridge.svelte.ts';
+	import { on, send } from '../lib/bridge.svelte.ts';
 	import { setConfig } from '../lib/config.svelte.ts';
 	import { t } from '../lib/i18n.svelte.ts';
 	import type { Meeting, State } from '../lib/protocol.ts';
@@ -13,10 +13,18 @@
 
 	let { data, meeting }: { data: State; meeting: Meeting | null } = $props();
 
+	// "Mit wem? Worum geht's?": the person's note on the call, sent with "Starten".
+	let about = $state('');
+	function start() {
+		send({ type: 'start_meeting', note: about.trim() });
+		about = '';
+	}
+
 	const MODELS = [
 		{ value: 'sonnet', label: 'Sonnet' },
 		{ value: 'haiku', label: 'Haiku' },
-		{ value: 'opus', label: 'Opus' }
+		{ value: 'opus', label: 'Opus' },
+		{ value: 'local', label: t('meeting.model.local') }
 	];
 
 	const now = $derived(clock.now);
@@ -31,6 +39,38 @@
 
 	// Typed locally, saved when the field is left.
 	let instructions = $derived(data.config.meeting_instructions);
+
+	// The local model: picked from what the server offers ("" = its only one); the address is
+	// typed and saved when the field is left, then the list is asked for again.
+	const local = $derived(data.config.meeting_model === 'local');
+	let localUrl = $derived(data.config.local_url);
+	let served = $state<{ url: string; models: string[]; error: string } | null>(null);
+	function saveUrl() {
+		const local_url = localUrl.trim();
+		if (local_url !== data.config.local_url) setConfig(data.config, { local_url });
+	}
+	$effect(() =>
+		on((event) => {
+			if (event.type === 'local_models') served = { url: event.url, models: event.models, error: event.error };
+		})
+	);
+	$effect(() => {
+		if (local) send({ type: 'local_models', url: data.config.local_url });
+	});
+	const models = $derived(served?.url === data.config.local_url ? served.models : []);
+	// A chosen model the server does not have (any more) stays visible, marked.
+	const modelMissing = $derived(
+		!!served && served.url === data.config.local_url && !served.error && data.config.local_model !== '' && !models.includes(data.config.local_model)
+	);
+	const localHint = $derived(
+		served?.url === data.config.local_url && served.error
+			? served.error
+			: modelMissing
+				? t('meeting.local.missing', { name: data.config.local_model })
+				: served && models.length === 0
+					? t('meeting.local.none')
+					: t('meeting.local.hint')
+	);
 
 	function saveInstructions() {
 		if (instructions.trim() !== data.config.meeting_instructions.trim())
@@ -72,11 +112,29 @@
 				<i class="square"></i>{t('common.stop')}
 			</button>
 		{:else}
-			<button type="button" class="btn primary big" onclick={() => send({ type: 'start_meeting' })}>
+			<button type="button" class="btn primary big" onclick={start}>
 				{t('meeting.start')}
 			</button>
 		{/if}
 	</div>
+	{#if !running && meeting?.can_prepare}
+		<form
+			class="about-row"
+			onsubmit={(e) => {
+				e.preventDefault();
+				start();
+			}}
+		>
+			<input
+				class="field"
+				type="text"
+				aria-label={t('panel.about')}
+				title={t('panel.about.title')}
+				placeholder={t('panel.about')}
+				bind:value={about}
+			/>
+		</form>
+	{/if}
 </Group>
 
 <Group title={t('meeting.listen')}>
@@ -118,6 +176,50 @@
 			onchange={(meeting_model) => setConfig(data.config, { meeting_model })}
 		/>
 	</Row>
+	{#if local}
+		<Row label={t('meeting.local')} hint={localHint}>
+			<select
+				class="btn mic"
+				aria-label={t('meeting.local.model')}
+				value={data.config.local_model}
+				onchange={(e) => setConfig(data.config, { local_model: e.currentTarget.value })}
+			>
+				<option value="">{t('meeting.local.auto')}{models.length === 1 ? ` (${models[0]})` : ''}</option>
+				{#each models as name (name)}
+					<option value={name}>{name}</option>
+				{/each}
+				{#if modelMissing || (!served && data.config.local_model)}
+					<option value={data.config.local_model}>{data.config.local_model}</option>
+				{/if}
+			</select>
+		</Row>
+		<Row label={t('meeting.local.url')}>
+			<input
+				class="field url"
+				placeholder="http://localhost:11434"
+				aria-label={t('meeting.local.url')}
+				value={localUrl}
+				oninput={(e) => (localUrl = e.currentTarget.value)}
+				onblur={saveUrl}
+			/>
+		</Row>
+	{/if}
+	<Row label={t('meeting.summary')} hint={t('meeting.summary.hint')}>
+		<Toggle
+			label={t('meeting.summary')}
+			checked={data.config.meeting_summary}
+			onchange={(v) => setConfig(data.config, { meeting_summary: v })}
+		/>
+	</Row>
+	{#if meeting?.can_prepare}
+		<Row label={t('meeting.prepare_ahead')} hint={t('meeting.prepare_ahead.hint')}>
+			<Toggle
+				label={t('meeting.prepare_ahead')}
+				checked={data.config.meeting_prepare_ahead}
+				onchange={(v) => setConfig(data.config, { meeting_prepare_ahead: v })}
+			/>
+		</Row>
+	{/if}
 	<div class="instructions">
 		<label for="meeting-instructions">{t('meeting.instructions')}</label>
 		<div class="hint">{t('meeting.instructions.hint')}</div>
@@ -203,6 +305,14 @@
 	.panel-btn {
 		height: 32px;
 	}
+	.about-row {
+		display: flex;
+		padding: 0 16px 14px 18px;
+	}
+	.about-row .field {
+		flex: 1;
+		min-width: 0;
+	}
 	.square {
 		width: 9px;
 		height: 9px;
@@ -215,6 +325,9 @@
 	}
 	.instructions {
 		padding: var(--row-pad);
+	}
+	.url {
+		width: 220px;
 	}
 	.instructions .hint {
 		font-size: 12px;

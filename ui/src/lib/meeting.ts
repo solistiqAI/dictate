@@ -1,11 +1,21 @@
 // The Souffleur's meeting as the page keeps it: one snapshot (`meeting`), then lines, cards and
 // status ticks applied to it. A line or card with a known id replaces the old one, a new id is added.
 
-import type { Event, Meeting } from './protocol.ts';
+import type { Event, Meeting, MeetingLine } from './protocol.ts';
 
 export type MeetingEvent = Extract<
 	Event,
-	{ type: 'meeting' | 'meeting_line' | 'meeting_card' | 'meeting_status' | 'meeting_highlights' }
+	{
+		type:
+			| 'meeting'
+			| 'meeting_line'
+			| 'meeting_card'
+			| 'meeting_status'
+			| 'meeting_highlights'
+			| 'meeting_brief'
+			| 'meeting_proposal'
+			| 'meeting_summary';
+	}
 >;
 
 export function isMeetingEvent(event: Event): event is MeetingEvent {
@@ -14,7 +24,10 @@ export function isMeetingEvent(event: Event): event is MeetingEvent {
 		event.type === 'meeting_line' ||
 		event.type === 'meeting_card' ||
 		event.type === 'meeting_status' ||
-		event.type === 'meeting_highlights'
+		event.type === 'meeting_highlights' ||
+		event.type === 'meeting_brief' ||
+		event.type === 'meeting_proposal' ||
+		event.type === 'meeting_summary'
 	);
 }
 
@@ -53,6 +66,19 @@ export function applyMeeting(meeting: Meeting | null, event: MeetingEvent): Meet
 		if (card.pending || card.title || card.body) upsert(meeting.cards, card);
 		else remove(meeting.cards, card.id);
 	} else if (event.type === 'meeting_highlights') meeting.highlights = event.highlights;
+	else if (event.type === 'meeting_brief') meeting.brief = event.brief;
+	else if (event.type === 'meeting_proposal') upsert(meeting.proposals, event.proposal);
+	else if (event.type === 'meeting_summary') meeting.summary = event.summary;
 	else meeting.status = event.status;
 	return meeting;
+}
+
+/** Who a transcript line is by, for its label: 'me', the speaker's number ("Sprecher 2"), or 0 for
+ *  "Andere" (the speaker model is not installed). A live line of the others has no number yet: it
+ *  keeps the one of the others' line before it, so the label does not flicker while it is spoken. */
+export function speakerOf(line: MeetingLine, before?: MeetingLine): 'me' | number {
+	if (line.who === 'me') return 'me';
+	if (line.speaker) return line.speaker;
+	if (line.live && before?.who === 'others' && before.speaker) return before.speaker;
+	return 0;
 }

@@ -16,6 +16,12 @@
 //   dictate-ane format   Apple's on-device language model (macOS 26, Apple Intelligence on) lays out
 //     dictated text: stdin = the text, stdout = "ok <its proposal as a JSON string>" or
 //     "error <message>". dictate only takes the layout from the proposal (`core/src/format.rs`).
+//   dictate-ane speakers-serve <wespeaker_v2.mlmodelc>   speaker embeddings for the Souffleur's
+//     "Sprecher 1, 2, …" (WeSpeaker ResNet34 via FluidAudio's EmbeddingExtractor, Core ML):
+//     -> "embed <samples>\n" + <samples> little-endian f32 (16 kHz mono, one utterance)
+//     <- "ok <JSON array of 256 floats>\n" or "error <message>\n"
+//   On start it prints "ready <seconds to load>" or "error <message>". dictate clusters the
+//   embeddings itself (core/src/speakers.rs).
 //   dictate-ane system-audio   what the Mac plays, for the Souffleur (SystemAudio.swift):
 //     stdout "rate <hz>\n" + mono f32 until stdin closes.
 //   dictate-ane correct   the same model drops self-corrections ("um drei, nein, um fünf"), same
@@ -315,6 +321,72 @@ func propose(instructions: String) async {
     reply("error Formatieren und Korrigieren brauchen macOS 26 mit Apple Intelligence")
 }
 
+/// The model sees 10 s windows (160 000 samples; shorter audio is repeated to fill one). A longer
+/// utterance: its full windows plus the last 10 s, the embeddings averaged.
+let embeddingWindow = 160_000
+
+func speakersServe(_ path: URL) async {
+    let started = Date()
+    let extractor: EmbeddingExtractor
+    do {
+        let config = MLModelConfiguration()
+        // Core ML picks (FluidAudio's default); measured about 50 ms per utterance whichever units.
+        config.computeUnits = .all
+        extractor = EmbeddingExtractor(embeddingModel: try MLModel(contentsOf: path, configuration: config))
+        // The first prediction compiles the model; pay for it now.
+        _ = try extractor.getEmbeddings(
+            audio: [Float](repeating: 0.01, count: 16_000), masks: [maskOnes], minActivityThreshold: 0)
+    } catch {
+        reply("error \(error.localizedDescription)")
+        return
+    }
+    reply(String(format: "ready %.1f", Date().timeIntervalSince(started)))
+    let input = Input()
+    var open = true
+    while open {
+        // Core ML's outputs and stdin's chunks are autoreleased: without a pool per request they
+        // pile up (measured: 1 GB after 250 requests).
+        autoreleasepool {
+            guard let line = input.line() else {
+                open = false
+                return
+            }
+            reply(embed(line, input, extractor))
+        }
+    }
+}
+
+/// One "embed <n>" request: the answer line.
+func embed(_ line: String, _ input: Input, _ extractor: EmbeddingExtractor) -> String {
+    let parts = line.split(separator: " ").map(String.init)
+    guard parts.count == 2, parts[0] == "embed", let count = Int(parts[1]), count > 0,
+        let data = input.bytes(count * 4)
+    else {
+        return "error bad request"
+    }
+    let samples = data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+    var starts = Array(stride(from: 0, to: max(samples.count - embeddingWindow, 1), by: embeddingWindow))
+    if samples.count > embeddingWindow { starts.append(samples.count - embeddingWindow) }
+    do {
+        var sum = [Float](repeating: 0, count: 256)
+        for start in starts {
+            let window = samples[start..<min(start + embeddingWindow, samples.count)]
+            let embedding = try extractor.getEmbeddings(
+                audio: Array(window), masks: [maskOnes], minActivityThreshold: 0
+            ).first ?? []
+            let norm = sqrt(embedding.reduce(0) { $0 + $1 * $1 })
+            guard embedding.count == 256, norm > 0, norm.isFinite else { continue }
+            for i in 0..<256 { sum[i] += embedding[i] / norm }
+        }
+        return "ok [" + sum.map { String($0) }.joined(separator: ",") + "]"
+    } catch {
+        return "error \(error.localizedDescription)"
+    }
+}
+
+/// The whole window is the one speaker (589 = the model's mask frames per 10 s).
+let maskOnes = [Float](repeating: 1, count: 589)
+
 let args = CommandLine.arguments
 if args.count == 2, args[1] == "format" {
     await propose(instructions: formatInstructions)
@@ -326,6 +398,10 @@ if args.count == 2, args[1] == "correct" {
 }
 if args.count == 2, args[1] == "system-audio" {
     systemAudio()
+    exit(0)
+}
+if args.count == 3, args[1] == "speakers-serve" {
+    await speakersServe(URL(fileURLWithPath: args[2], isDirectory: true))
     exit(0)
 }
 if args.count == 3, args[1] == "tts-serve" {

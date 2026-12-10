@@ -1,0 +1,3 @@
+A meeting has ended (transcript, briefing and key facts below; today is {today}). Propose what the person should record, only of these kinds: {kinds}
+Answer only with a JSON array ([] when nothing):
+[{"kind": "<kind>", "title": "<short>", "body": "<Markdown in {language}: what would be written>", "instructions": "<what the tool needs: the record, the values, dates as YYYY-MM-DD>"}]

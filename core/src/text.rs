@@ -67,6 +67,43 @@ pub fn pick<T>(de: T, en: T) -> T {
     }
 }
 
+/// What the profile calls the Souffleur (`[souffleur] name`), "Souffleur" without one.
+pub fn souffleur_name() -> String {
+    let name = crate::profile::current().souffleur.name.trim().to_string();
+    if name.is_empty() {
+        "Souffleur".into()
+    } else {
+        name
+    }
+}
+
+/// `text` with the Souffleur under the profile's name ("Souffleur starten" → "Prompter starten").
+pub fn named(text: &str) -> String {
+    rename(text, &souffleur_name())
+}
+
+/// The Souffleur in `text` called `name`; a name is used without article ("Starte den
+/// Souffleur" → "Starte Prompter", "the Souffleur" → "Prompter").
+pub fn rename(text: &str, name: &str) -> String {
+    if name == "Souffleur" {
+        return text.to_string();
+    }
+    let mut out = text.to_string();
+    for with_article in [
+        "Der Souffleur",
+        "Den Souffleur",
+        "The Souffleur",
+        "der Souffleur",
+        "den Souffleur",
+        "dem Souffleur",
+        "des Souffleurs",
+        "the Souffleur",
+    ] {
+        out = out.replace(with_article, name);
+    }
+    out.replace("Souffleur", name)
+}
+
 /// Fixed texts: `name => "Deutsch", "English";` becomes `pub fn name() -> &'static str`.
 macro_rules! texts {
     ($($(#[$meta:meta])* $name:ident => $de:literal, $en:literal;)*) => {
@@ -374,5 +411,19 @@ mod tests {
         // Tests never call `set` (they run in parallel and many check German texts).
         assert_eq!(lang(), Lang::De);
         assert_eq!(ready(), "Bereit");
+    }
+
+    #[test]
+    fn the_souffleur_takes_the_profiles_name() {
+        assert_eq!(rename("Souffleur starten", "Prompter"), "Prompter starten");
+        assert_eq!(
+            rename("Der Souffleur läuft nicht", "Prompter"),
+            "Prompter läuft nicht"
+        );
+        assert_eq!(rename("Ask the Souffleur", "Prompter"), "Ask Prompter");
+        assert_eq!(
+            rename("Souffleur starten", "Souffleur"),
+            "Souffleur starten"
+        );
     }
 }

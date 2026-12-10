@@ -1,0 +1,1 @@
+Rewrite the briefing below in {language} with the person's note worked in (the note wins where they differ). Same form (# title, ## sections), starting with "## {goal}" from the note. Nothing invented.

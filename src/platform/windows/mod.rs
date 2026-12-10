@@ -29,6 +29,7 @@ pub mod bar;
 pub mod media;
 pub mod overlay;
 pub mod pocket;
+pub mod speakers;
 pub mod system_audio;
 
 use std::sync::Mutex;

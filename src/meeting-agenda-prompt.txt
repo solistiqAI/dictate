@@ -1,0 +1,2 @@
+Read only. List the meetings in the person's calendar starting between {from} and {to} today with at least one attendee from outside their organisation. Answer only with a JSON array ([] when none):
+[{"start": "HH:MM", "title": "<title>", "with": "<the outside attendees>"}]

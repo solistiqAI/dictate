@@ -1,0 +1,8 @@
+A call starts now; the person typed a short note about it (below). Read only, with the tools you have, and answer in {language} with one of:
+# <with whom, about what>
+## {glance}
+- up to 8 short facts
+or, when the note fits several records:
+{candidates}
+- <name> · <what tells it apart>
+or, when nothing is found: -

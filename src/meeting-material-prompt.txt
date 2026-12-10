@@ -1,0 +1,1 @@
+Put together, from the sources the instructions below name, what an assistant without tools should know in every meeting. Read only. Answer in {language}, compact Markdown with "## " headings, only the material. Nothing invented.

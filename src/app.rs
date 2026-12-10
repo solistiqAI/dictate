@@ -96,6 +96,8 @@ enum Ui {
     Page(From, Request),
     /// The running Souffleur: a line, a card, its status, its end.
     Meeting(meeting::Update),
+    /// A calendar meeting to prepare now, ahead of its start (`agenda.rs`).
+    PrepareAhead(crate::agenda::Upcoming),
     /// A button on the overlay card (`overlay::COPY`, `overlay::CLOSE`, …).
     OverlayClick(isize),
     /// Corrections the user made in the text field after a paste: `sure` ones are learned at
@@ -112,6 +114,11 @@ enum Ui {
     MicLevel(Option<f32>),
     /// The desktop shows no tray icon (Linux, `platform::tray`): the window stands in for it.
     NoTray,
+    /// The local server's models, asked for by the settings page.
+    LocalModels {
+        url: String,
+        models: Result<Vec<String>, String>,
+    },
 }
 
 /// Which window a page message came from.
@@ -174,8 +181,8 @@ impl Items {
         self.read.set_text(text::read_selection());
         self.discuss.set_text(text::discuss());
         self.meeting.set_text(match meeting {
-            true => text::stop_souffleur(),
-            false => text::start_souffleur(),
+            true => text::named(text::stop_souffleur()),
+            false => text::named(text::start_souffleur()),
         });
         self.history.set_text(text::history_menu());
         self.dictionary.set_text(text::dictionary_menu());
@@ -210,7 +217,9 @@ pub fn run(settings: Settings) -> Result<()> {
         let proxy = proxy.clone();
         crate::local::serve(tx.clone(), move |start| {
             let request = if start {
-                Request::StartMeeting
+                Request::StartMeeting {
+                    note: String::new(),
+                }
             } else {
                 Request::StopMeeting
             };
@@ -221,6 +230,15 @@ pub fn run(settings: Settings) -> Result<()> {
         let proxy = proxy.clone();
         let tx = tx.clone();
         std::thread::spawn(move || worker(settings, rx, tx, proxy));
+    }
+    {
+        // Briefings ahead of calendar meetings, when switched on (`meeting_prepare_ahead`).
+        let proxy = std::sync::Mutex::new(proxy.clone());
+        std::thread::spawn(move || {
+            crate::agenda::watch(move |upcoming| {
+                let _ = proxy.lock().unwrap().send_event(Ui::PrepareAhead(upcoming));
+            })
+        });
     }
 
     let mut tray: Option<(TrayIcon, Items)> = None;
@@ -233,6 +251,10 @@ pub fn run(settings: Settings) -> Result<()> {
     let mut view = MeetingView::default();
     // The meeting that stopped last, for "Fortsetzen".
     let mut last_meeting: Option<meeting::Resume> = None;
+    // The briefing (made before or at the start of a meeting), shared with the running meeting,
+    // and what the agent proposed after the last one (with what applying each needs).
+    let brief_slot: crate::brief::BriefSlot = Default::default();
+    let mut proposals: Vec<crate::brief::Proposal> = Vec::new();
     // What the last learned correction replaced, for "Rückgängig": the settings and, when the
     // replacements file changed, its old text.
     let mut undo: Option<(Config, Option<String>)> = None;
@@ -282,6 +304,8 @@ pub fn run(settings: Settings) -> Result<()> {
         let mut show_panel = false;
         // Start the Souffleur (menu, page, bar); it opens the panel.
         let mut begin_meeting = false;
+        // What the person typed into "Mit wem? Worum geht's?" before "Starten".
+        let mut start_note = String::new();
         let mut resume_meeting = false;
         // The meeting changed as a whole (started, ended): both pages get it again.
         let mut meeting_dirty = false;
@@ -365,8 +389,43 @@ pub fn run(settings: Settings) -> Result<()> {
                 event: WindowEvent::CloseRequested,
                 ..
             } if panel.as_ref().is_some_and(|w| w.id() == window_id) => {
-                // Closing the panel does not stop the meeting; the menu or the page shows it again.
+                // Closing the panel ends a running meeting, as "Beenden" does (final list,
+                // transcript, proposals); the menu or the page shows the panel again.
+                if let Some(m) = &meeting {
+                    m.stop();
+                }
                 panel = None;
+            }
+            Event::UserEvent(Ui::PrepareAhead(upcoming)) => {
+                // A calendar meeting with people from outside starts in about ten minutes: its
+                // briefing now, unless a meeting runs, one is being made, or the person's own
+                // (or this one) is waiting.
+                let mut slot = brief_slot.lock().unwrap();
+                let waiting = slot.brief.as_ref().is_some_and(|b| b.state != "failed")
+                    && !slot.given
+                    && (slot.planned.is_none() || slot.planned == Some(upcoming.start));
+                if meeting.is_none()
+                    && crate::brief::can_prepare()
+                    && !slot.preparing()
+                    && !waiting
+                {
+                    slot.clear();
+                    drop(slot);
+                    proposals.clear();
+                    view.proposals.clear();
+                    view.summary.clear();
+                    eprintln!("souffleur: preparing ahead for {}", upcoming.about);
+                    crate::brief::start_prepare(
+                        config.clone(),
+                        brief_slot.clone(),
+                        meeting_sink(&proxy),
+                        crate::brief::Request {
+                            meeting: Some(upcoming.about),
+                            planned: Some(upcoming.start),
+                            ..Default::default()
+                        },
+                    );
+                }
             }
             Event::UserEvent(Ui::Meeting(update)) => {
                 let event = match update {
@@ -396,6 +455,34 @@ pub fn run(settings: Settings) -> Result<()> {
                         view.highlights = highlights.clone();
                         Some(PageEvent::MeetingHighlights { highlights })
                     }
+                    meeting::Update::Brief(brief) => {
+                        view.brief = brief.clone();
+                        Some(PageEvent::MeetingBrief { brief })
+                    }
+                    meeting::Update::Summary(summary) => {
+                        view.summary = summary.clone();
+                        Some(PageEvent::MeetingSummary { summary })
+                    }
+                    meeting::Update::Proposals(list) => {
+                        view.proposals = list.iter().map(|p| p.view.clone()).collect();
+                        proposals = list;
+                        meeting_dirty = true;
+                        None
+                    }
+                    meeting::Update::Applied { id, ok, result } => {
+                        let state = if ok { "done" } else { "failed" };
+                        for p in proposals.iter_mut().filter(|p| p.view.id == id) {
+                            p.view.state = state.into();
+                            p.view.result = result.clone();
+                        }
+                        view.proposals.iter_mut().find(|p| p.id == id).map(|p| {
+                            p.state = state.into();
+                            p.result = result;
+                            PageEvent::MeetingProposal {
+                                proposal: p.clone(),
+                            }
+                        })
+                    }
                     meeting::Update::Ended { problem, resume } => {
                         meeting = None;
                         view.running = false;
@@ -411,7 +498,7 @@ pub fn run(settings: Settings) -> Result<()> {
                         }
                         meeting_dirty = true;
                         if let Some((_, items)) = &tray {
-                            items.meeting.set_text(text::start_souffleur());
+                            items.meeting.set_text(text::named(text::start_souffleur()));
                         }
                         None
                     }
@@ -678,6 +765,15 @@ pub fn run(settings: Settings) -> Result<()> {
                     w.send(&PageEvent::Captured { row, key, message });
                 }
             }
+            Event::UserEvent(Ui::LocalModels { url, models }) => {
+                let (models, error) = match models {
+                    Ok(models) => (models, String::new()),
+                    Err(error) => (Vec::new(), error),
+                };
+                if let Some(w) = &main_window {
+                    w.send(&PageEvent::LocalModels { url, models, error });
+                }
+            }
             Event::UserEvent(Ui::MicLevel(db)) => {
                 if let Some(w) = &main_window {
                     w.send(&PageEvent::MicLevel { db, done: true });
@@ -759,6 +855,7 @@ pub fn run(settings: Settings) -> Result<()> {
                         eprintln!("window: page loaded");
                         page_dirty = true;
                         w.loaded();
+                        name_view(&mut view);
                         w.send(&PageEvent::Meeting {
                             meeting: Box::new(view.clone()),
                         });
@@ -804,6 +901,7 @@ pub fn run(settings: Settings) -> Result<()> {
                             note(&format!("{e:#}"));
                         }
                         apply(page.apply(&config), &mut config);
+                        meeting::set_write_summary(config.meeting_summary);
                         let lang = text::Lang::resolve(
                             &config.ui_language,
                             &platform::preferred_languages(),
@@ -902,8 +1000,9 @@ pub fn run(settings: Settings) -> Result<()> {
                         }
                     }
                     Request::OpenFolder => platform::open(&asr::data_dir(), false),
-                    Request::StartMeeting => {
+                    Request::StartMeeting { note } => {
                         begin_meeting = true;
+                        start_note = note.trim().to_string();
                         show_panel = true;
                     }
                     Request::StopMeeting => {
@@ -918,8 +1017,108 @@ pub fn run(settings: Settings) -> Result<()> {
                     Request::AskMeeting { text } => match &meeting {
                         Some(m) if !text.trim().is_empty() => m.ask(text.trim().to_string()),
                         Some(_) => {}
-                        None => note(text::souffleur_not_running()),
+                        None => note(&text::named(text::souffleur_not_running())),
                     },
+                    Request::PrepareMeeting { about } => {
+                        show_panel = true;
+                        let keep = brief_slot.lock().unwrap().keep(meeting::now());
+                        if meeting.is_none() && crate::brief::can_prepare() {
+                            if keep {
+                                // A briefing is there (made ahead) or on its way: the note is
+                                // worked in, no new preparation.
+                                crate::brief::add_note(
+                                    config.clone(),
+                                    brief_slot.clone(),
+                                    meeting_sink(&proxy),
+                                    &about,
+                                );
+                            } else {
+                                brief_slot.lock().unwrap().clear();
+                                proposals.clear();
+                                view.proposals.clear();
+                                crate::brief::start_prepare(
+                                    config.clone(),
+                                    brief_slot.clone(),
+                                    meeting_sink(&proxy),
+                                    crate::brief::Request {
+                                        note: about,
+                                        ..Default::default()
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    Request::ChooseCandidate { name } => {
+                        // The quick briefing's words fit several records: this one is meant.
+                        let note = brief_slot.lock().unwrap().note.clone();
+                        crate::brief::start_prepare(
+                            config.clone(),
+                            brief_slot.clone(),
+                            meeting_sink(&proxy),
+                            crate::brief::Request {
+                                note: format!("{note} → {}", name.trim()),
+                                quick: meeting.is_some(),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    Request::ApplyProposal { id } => {
+                        let tools = crate::profile::current().souffleur.follow_up_tools.clone();
+                        if let Some(p) = proposals.iter_mut().find(|p| {
+                            p.view.id == id && !matches!(p.view.state.as_str(), "done" | "applying")
+                        }) {
+                            match tools.get(&p.view.kind).cloned() {
+                                Some(tool) => {
+                                    p.view.state = "applying".into();
+                                    p.view.result = String::new();
+                                    let proposal = p.clone();
+                                    let config = config.clone();
+                                    let sink = meeting_sink(&proxy);
+                                    std::thread::spawn(move || {
+                                        let (ok, result) =
+                                            match crate::brief::apply(&config, &tool, &proposal) {
+                                                Ok(link) => (true, link),
+                                                Err(e) => {
+                                                    eprintln!("souffleur: apply: {e:#}");
+                                                    (false, format!("{e:#}"))
+                                                }
+                                            };
+                                        sink(meeting::Update::Applied { id, ok, result });
+                                    });
+                                }
+                                None => {
+                                    p.view.state = "failed".into();
+                                    p.view.result = format!("no tool for {}", p.view.kind);
+                                }
+                            }
+                            let changed = p.view.clone();
+                            if let Some(v) = view.proposals.iter_mut().find(|v| v.id == id) {
+                                *v = changed.clone();
+                            }
+                            for w in [&main_window, &panel].into_iter().flatten() {
+                                w.send(&PageEvent::MeetingProposal {
+                                    proposal: changed.clone(),
+                                });
+                            }
+                        }
+                    }
+                    Request::DismissProposal { id } => {
+                        if let Some(p) = proposals
+                            .iter_mut()
+                            .find(|p| p.view.id == id && p.view.state == "open")
+                        {
+                            p.view.state = "dismissed".into();
+                            let changed = p.view.clone();
+                            if let Some(v) = view.proposals.iter_mut().find(|v| v.id == id) {
+                                *v = changed.clone();
+                            }
+                            for w in [&main_window, &panel].into_iter().flatten() {
+                                w.send(&PageEvent::MeetingProposal {
+                                    proposal: changed.clone(),
+                                });
+                            }
+                        }
+                    }
                     Request::OpenPanel => show_panel = true,
                     Request::OpenPage { page } => {
                         show_page = Some((page_name(&page), None));
@@ -931,6 +1130,19 @@ pub fn run(settings: Settings) -> Result<()> {
                         {
                             platform::open_url(&url);
                         }
+                    }
+                    Request::LocalModels { url } => {
+                        let proxy = proxy.clone();
+                        std::thread::spawn(move || {
+                            let models = crate::local_model::models(&url).map_err(|_| {
+                                text::pick(
+                                    "Der Server antwortet nicht. Bei Ollama: `brew services start ollama`.",
+                                    "The server does not answer. For Ollama: `brew services start ollama`.",
+                                )
+                                .to_string()
+                            });
+                            let _ = proxy.send_event(Ui::LocalModels { url, models });
+                        });
                     }
                     Request::OpenMeetings => {
                         let folder = meeting::folder();
@@ -981,7 +1193,12 @@ pub fn run(settings: Settings) -> Result<()> {
                         &replacements_path,
                         &proxy,
                         Some(resume),
+                        brief_slot.clone(),
                     ));
+                    // New proposals come at the new end.
+                    proposals.clear();
+                    view.proposals.clear();
+                    view.summary.clear();
                     // What it had stays in the panel; the clock keeps the first start.
                     view.running = true;
                     view.resumable = false;
@@ -989,24 +1206,66 @@ pub fn run(settings: Settings) -> Result<()> {
                     meeting_dirty = true;
                     show_panel = true;
                     if let Some((_, items)) = &tray {
-                        items.meeting.set_text(text::stop_souffleur());
+                        items.meeting.set_text(text::named(text::stop_souffleur()));
                     }
                 }
                 None => begin_meeting = true,
             }
         }
         if begin_meeting && meeting.is_none() {
-            meeting = Some(start_meeting(&config, &replacements_path, &proxy, None));
+            {
+                // A briefing a meeting already had belongs to that one; one made just now stays.
+                // So does one made ahead for a calendar meeting that is long past.
+                let mut slot = brief_slot.lock().unwrap();
+                if !slot.keep(meeting::now()) {
+                    slot.clear();
+                }
+            }
+            if crate::brief::can_prepare() {
+                if brief_slot.lock().unwrap().brief.is_none() {
+                    // Nothing prepared: with a note, a quick briefing comes first and the live
+                    // agent starts at once with the note.
+                    crate::brief::start_prepare(
+                        config.clone(),
+                        brief_slot.clone(),
+                        meeting_sink(&proxy),
+                        crate::brief::Request {
+                            quick: true,
+                            note: std::mem::take(&mut start_note),
+                            ..Default::default()
+                        },
+                    );
+                } else {
+                    // Prepared (ahead): the note is worked in, the live agent has it meanwhile.
+                    crate::brief::add_note(
+                        config.clone(),
+                        brief_slot.clone(),
+                        meeting_sink(&proxy),
+                        &std::mem::take(&mut start_note),
+                    );
+                }
+            } else if !start_note.is_empty() {
+                brief_slot.lock().unwrap().note = std::mem::take(&mut start_note);
+            }
+            meeting = Some(start_meeting(
+                &config,
+                &replacements_path,
+                &proxy,
+                None,
+                brief_slot.clone(),
+            ));
             last_meeting = None;
+            proposals.clear();
             view = MeetingView {
                 running: true,
                 started: Some(history::now()),
+                brief: brief_slot.lock().unwrap().brief.clone(),
                 ..MeetingView::default()
             };
             meeting_dirty = true;
             show_panel = true;
             if let Some((_, items)) = &tray {
-                items.meeting.set_text(text::stop_souffleur());
+                items.meeting.set_text(text::named(text::stop_souffleur()));
             }
         }
         // The bar: always there unless switched off; it shows a running dictation and Souffleur.
@@ -1032,6 +1291,7 @@ pub fn run(settings: Settings) -> Result<()> {
             }
         }
         if meeting_dirty {
+            name_view(&mut view);
             let event = PageEvent::Meeting {
                 meeting: Box::new(view.clone()),
             };
@@ -1111,11 +1371,9 @@ fn start_meeting(
     replacements: &std::path::Path,
     proxy: &EventLoopProxy<Ui>,
     resume: Option<meeting::Resume>,
+    brief: crate::brief::BriefSlot,
 ) -> meeting::Handle {
-    let proxy = std::sync::Mutex::new(proxy.clone());
-    let sink: meeting::Sink = std::sync::Arc::new(move |update| {
-        let _ = proxy.lock().unwrap().send_event(Ui::Meeting(update));
-    });
+    meeting::set_write_summary(config.meeting_summary);
     meeting::start(
         meeting::Setup {
             config: config.clone(),
@@ -1123,9 +1381,24 @@ fn start_meeting(
             folder: meeting::folder(),
             replay: None,
             resume,
+            brief,
         },
-        sink,
+        meeting_sink(proxy),
     )
+}
+
+/// Where the Souffleur's updates go (the meeting, its preparation, applied proposals).
+fn meeting_sink(proxy: &EventLoopProxy<Ui>) -> meeting::Sink {
+    let proxy = std::sync::Mutex::new(proxy.clone());
+    std::sync::Arc::new(move |update| {
+        let _ = proxy.lock().unwrap().send_event(Ui::Meeting(update));
+    })
+}
+
+/// What the profile says about the panel: its name for the Souffleur, whether it prepares.
+fn name_view(view: &mut MeetingView) {
+    view.name = crate::profile::current().souffleur.name.clone();
+    view.can_prepare = crate::brief::can_prepare();
 }
 
 /// A page the window knows, by the name the page sent.
@@ -1226,6 +1499,7 @@ fn page_state(
             .report_target()
             .map(|target| target.to_string()),
         profile: crate::profile::current().name.clone(),
+        souffleur: crate::profile::current().souffleur.name.clone(),
         platform: protocol::platform().into(),
         no_tray,
     }
@@ -1377,7 +1651,7 @@ fn build_tray() -> Result<(TrayIcon, Items)> {
         correct: MenuItem::new(text::correct_last(), false, None),
         read: MenuItem::new(text::read_selection(), true, None),
         discuss: MenuItem::new(text::discuss(), true, None),
-        meeting: MenuItem::new(text::start_souffleur(), true, None),
+        meeting: MenuItem::new(text::named(text::start_souffleur()), true, None),
         history: MenuItem::new(text::history_menu(), true, None),
         dictionary: MenuItem::new(text::dictionary_menu(), true, None),
         settings: MenuItem::new(text::settings_menu(), true, None),
