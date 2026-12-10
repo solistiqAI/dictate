@@ -212,6 +212,10 @@ enum Command {
         /// with a test account).
         #[arg(long, conflicts_with = "prepare_only")]
         apply: bool,
+        /// During the replay, type a question as the panel would: "SECONDS:question"
+        /// (repeatable).
+        #[arg(long, conflicts_with = "prepare_only")]
+        ask: Vec<String>,
     },
     /// Draw the bar at the bottom of the screen into a PNG (transparent; composite on dark).
     #[command(hide = true)]
@@ -372,10 +376,11 @@ fn main() -> Result<()> {
             prepare_only,
             meeting,
             apply,
+            ask,
         }) => match (command, file) {
             (Some(command), _) => saved_meetings(command),
             (None, _) if prepare_only => souffleur_prepare(model, meeting.as_deref()).map(|_| ()),
-            (None, Some(file)) => souffleur(&file, model, meeting.as_deref(), apply),
+            (None, Some(file)) => souffleur(&file, model, meeting.as_deref(), apply, &ask),
             (None, None) => {
                 bail!("dictate souffleur <recording.wav> | list | show [latest|N] (see --help)")
             }
@@ -675,8 +680,17 @@ fn souffleur(
     model: Option<String>,
     meeting: Option<&str>,
     apply: bool,
+    ask: &[String],
 ) -> Result<()> {
     use std::sync::{Arc, Mutex};
+    let mut questions = Vec::new();
+    for a in ask {
+        let (at, question) = a
+            .split_once(':')
+            .and_then(|(s, q)| Some((s.trim().parse::<f32>().ok()?, q.trim().to_string())))
+            .with_context(|| format!("--ask \"{a}\": SECONDS:question"))?;
+        questions.push((at, question));
+    }
     let slot: brief::BriefSlot = Default::default();
     if let Some(made) = souffleur_prepare(None, meeting)? {
         slot.lock().unwrap().brief = Some(made);
@@ -766,7 +780,7 @@ fn souffleur(
         }
     });
     meeting::set_write_summary(config.meeting_summary);
-    let _handle = meeting::start(
+    let handle = meeting::start(
         meeting::Setup {
             config,
             replacements: asr::data_dir().join("replacements.txt"),
@@ -777,7 +791,17 @@ fn souffleur(
         },
         sink,
     );
+    let begun = Instant::now();
+    for (at, question) in questions {
+        let wait = at - begun.elapsed().as_secs_f32();
+        if wait > 0.0 {
+            std::thread::sleep(std::time::Duration::from_secs_f32(wait));
+        }
+        println!("[{at:5.1}s] [Frage] {question}");
+        handle.ask(question);
+    }
     let _ = done_rx.recv();
+    drop(handle);
     Ok(())
 }
 

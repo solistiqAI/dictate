@@ -1,4 +1,4 @@
-THE MEETING ITSELF RUNS ON A SMALL LOCAL MODEL. It listens to the transcript and shows the person short cards, but it has no tools and cannot look anything up: what you give it now is all it will know. So after the briefing, write one more part for it:
+THE ASSISTANT IN THE MEETING HAS NO TOOLS. It listens to the transcript and shows the person short cards, but it cannot look anything up (it may be a small local model): besides the briefing, what you give it now is all it will know. So after the briefing, write one more part for it:
 
 {marker}
 <the live context, in {language}, plain Markdown>
@@ -7,5 +7,5 @@ The live context (at most about {words} words; shorter is better, every word is 
 - First, in 3 to 6 lines: what meeting, with whom (names, roles, organisation), its purpose, and what the person wants out of it.
 - The facts from your research the person may need during the meeting, as short "- " bullets with dates, numbers, names and the source in a few words: status, history, decisions, promises and open tasks, contradictions to watch for. Everything a card could need; no links (it cannot open them), no background it will not need.
 - Then what the instructions below ask the live context to hold, word for word where they say so.
-- Write it for a model that knows nothing: no "see above", no "the briefing"; spell names out.
+- Write it for a model that knows nothing: no "see above", no "the briefing"; spell names out. Do not repeat the briefing's sections; add what it leaves out.
 Never invent anything; leave out what your sources do not say.

@@ -128,6 +128,9 @@ pub fn prepare(config: &Config, meeting: Option<&str>, activity: &dyn Fn(&str)) 
         crate::local_model::warm_up(&resolved);
     }
     let souffleur = crate::profile::current().souffleur.clone();
+    // The meeting's agent has no tools: what the profile wants it to know besides the briefing
+    // (and everything, for a local model) goes into a live context written with the briefing.
+    let live = local || !souffleur.live_context_prompt.trim().is_empty();
     let Some(binary) = meeting::claude_binary() else {
         return failed(
             crate::text::pick("Claude Code nicht gefunden", "Claude Code not found").into(),
@@ -143,7 +146,7 @@ pub fn prepare(config: &Config, meeting: Option<&str>, activity: &dyn Fn(&str)) 
     system.push_str("\n\nWhat to prepare:\n");
     system.push_str(souffleur.prepare_prompt.trim());
     system.push('\n');
-    if local {
+    if live {
         system.push_str("\n\n");
         system.push_str(&live_context_prompt(&souffleur.live_context_prompt));
     }
@@ -176,7 +179,7 @@ pub fn prepare(config: &Config, meeting: Option<&str>, activity: &dyn Fn(&str)) 
         config.prepare_model.trim(),
         meeting::agent_folder(config).display()
     );
-    let timeout = if local {
+    let timeout = if live {
         PREPARE_LOCAL_TIMEOUT
     } else {
         PREPARE_TIMEOUT
@@ -189,16 +192,16 @@ pub fn prepare(config: &Config, meeting: Option<&str>, activity: &dyn Fn(&str)) 
                 "souffleur: prepared in {:.0} s",
                 started.elapsed().as_secs_f32()
             );
-            let (text, live) = split_live(&run.text);
+            let (text, context) = split_live(&run.text);
             match parse_brief(text) {
                 Some(mut brief) => {
-                    if local {
+                    if live {
                         eprintln!(
                             "souffleur: live context {} words",
-                            live.split_whitespace().count()
+                            context.split_whitespace().count()
                         );
                     }
-                    brief.live = live.to_string();
+                    brief.live = context.to_string();
                     brief
                 }
                 None => failed(
@@ -337,7 +340,7 @@ pub fn follow_up(
         let mut command = Command::new(&binary);
         command
             .args(["-p", "--output-format", "text", "--no-session-persistence"])
-            .args(["--tools", ""])
+            .args(meeting::bare_args())
             .args(["--model", config.claude_model()])
             .current_dir(std::env::temp_dir())
             .env("MAX_THINKING_TOKENS", "0");
@@ -448,14 +451,14 @@ fn short(text: &str) -> String {
     line.chars().take(200).collect()
 }
 
-struct Run {
-    text: String,
-    failed: bool,
+pub(crate) struct Run {
+    pub(crate) text: String,
+    pub(crate) failed: bool,
 }
 
 /// `claude -p --output-format stream-json` with `input` on stdin: every tool it calls goes to
 /// `tool`, the result's text comes back. Killed after `timeout`.
-fn run_agent(
+pub(crate) fn run_agent(
     mut command: Command,
     input: &str,
     timeout: Duration,

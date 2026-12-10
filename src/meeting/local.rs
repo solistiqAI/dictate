@@ -160,7 +160,14 @@ fn work(config: Config, shared: Arc<Shared>, context: Option<String>, receiver: 
     }
 }
 
-fn turn(config: &Config, ollama: bool, shared: &Shared, system: &str, chat: &mut Chat, text: &str) {
+fn turn(
+    config: &Config,
+    ollama: bool,
+    shared: &Arc<Shared>,
+    system: &str,
+    chat: &mut Chat,
+    text: &str,
+) {
     let front = match shared.turns.lock().unwrap().front() {
         Some(Turn::Warmup) => "warmup",
         Some(Turn::Brief) => "brief",

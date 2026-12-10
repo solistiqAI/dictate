@@ -35,7 +35,9 @@ use crate::protocol::{MeetingBrief, MeetingCard, MeetingLine, MeetingStatus};
 use crate::replace::Corrector;
 use crate::speakers::Speakers;
 
+mod live;
 mod local;
+pub(crate) use live::bare_args;
 
 const PROMPT: &str = include_str!("meeting-prompt.txt");
 /// After the meeting: "Das Wichtigste" once more, over the whole transcript.
@@ -53,55 +55,6 @@ pub fn set_write_summary(on: bool) {
 const FINAL_TIMEOUT: Duration = Duration::from_secs(120);
 /// The same on the local model, which reads a whole transcript at a few hundred tokens a second.
 pub(crate) const LOCAL_FINAL_TIMEOUT: Duration = Duration::from_secs(300);
-/// The first message, before anyone speaks: load the tools a lookup needs most (the profile's
-/// `warmup_tools`; their schemas are deferred, fetching them costs a round trip in the first
-/// lookup otherwise), then find the meeting in the calendar, if a tool reads one: who is in it
-/// helps with every name said later.
-fn warmup(tools: &[String], now: &str) -> String {
-    let load = if tools.is_empty() {
-        String::new()
-    } else {
-        format!(
-            " Lade zuerst mit ToolSearch die Werkzeuge, die du am häufigsten brauchst (select:{}).",
-            tools.join(",")
-        )
-    };
-    format!(
-        "Das Meeting beginnt gleich, jetzt ist {now}.{load} Wenn eines deiner Werkzeuge den \
-         Kalender der Person liest: such den Termin, der gerade läuft oder in den nächsten 15 \
-         Minuten beginnt, und gib eine Karte dazu: Titel, wer teilnimmt (mit Firma), worum es \
-         laut Beschreibung geht, und mit einer oder zwei schnellen Suchen, was deine Quellen über \
-         die Teilnehmenden von außen und ihre Firma wissen (Stand, letzter Kontakt, offene \
-         Punkte). Merk dir die Namen für später. Ohne Kalender oder ohne Termin: such nichts \
-         weiter und antworte nur mit -"
-    )
-}
-/// The first message when a briefing was made before: it stands in for the calendar lookup.
-fn warmup_with_brief(tools: &[String], now: &str, brief: &str) -> String {
-    let load = if tools.is_empty() {
-        String::new()
-    } else {
-        format!(
-            " Lade zuerst mit ToolSearch die Werkzeuge, die du am häufigsten brauchst (select:{}).",
-            tools.join(",")
-        )
-    };
-    format!(
-        "Das Meeting beginnt gleich, jetzt ist {now}.{load} Vorbereitet ist es schon, das ist die \
-         Vorbereitung (nimm sie als Kontext, such den Termin nicht noch einmal, gib sie nicht als \
-         Karte wieder):\n\n{brief}\n\nAntworte nur mit -"
-    )
-}
-
-/// A briefing that came in while the meeting runs: context for the agent, no answer.
-fn brief_message(brief: &str) -> String {
-    format!(
-        "[Vorbereitung] Die Vorbereitung für dieses Meeting ist fertig. Nimm sie als Kontext, gib \
-         sie nicht als Karte wieder, antworte nur mit -\n\n{brief}"
-    )
-}
-
-/// How often the sources are read, levels sent, live text refreshed.
 const TICK: Duration = Duration::from_millis(100);
 const STATUS_EVERY: Duration = Duration::from_millis(250);
 const LIVE_EVERY: Duration = Duration::from_millis(900);
@@ -968,6 +921,11 @@ struct Shared {
     stopping: AtomicBool,
     /// The agent's Claude Code session, for "Fortsetzen".
     session: Mutex<Option<String>>,
+    config: Config,
+    /// The briefing the agent has (for a lookup's context).
+    brief: Mutex<Option<MeetingBrief>>,
+    /// The cards shown so far, one line each, for a conversation that takes over.
+    shown: Mutex<Vec<String>>,
 }
 
 impl Shared {
@@ -983,6 +941,13 @@ impl Shared {
     fn card(&self, card: MeetingCard) {
         if !card.pending && !(card.title.is_empty() && card.body.is_empty()) {
             self.transcript.lock().unwrap().card(&card);
+            let first = card.body.lines().next().unwrap_or_default().trim();
+            let line = match (card.title.trim(), &card.question) {
+                (_, Some(q)) => format!("[Frage] {q}: {first}"),
+                ("", _) => first.to_string(),
+                (title, _) => format!("{title}: {first}"),
+            };
+            self.shown.lock().unwrap().push(line);
         }
         (self.sink)(Update::Card(card));
     }
@@ -1079,11 +1044,11 @@ impl Agent {
         }
     }
 
-    /// The briefing, ready while the meeting runs: Claude gets it as a message, the local model
-    /// a new context.
+    /// The briefing, ready while the meeting runs, for the local model: a new context. (A
+    /// Claude agent gets it in the system prompt of a fresh conversation, see `run`.)
     fn brief(&mut self, brief: &MeetingBrief) -> Result<()> {
         match self {
-            Agent::Claude(agent) => agent.send(&brief_message(&brief::markdown(brief))),
+            Agent::Claude(_) => Ok(()),
             Agent::Local(agent) => agent.turn(&local_start(), Some(live_context(brief))),
         }
     }
@@ -1115,11 +1080,19 @@ fn local_start() -> String {
 struct ClaudeAgent {
     child: Child,
     input: ChildStdin,
+    /// Set when a fresh conversation took over: its end is no problem then.
+    retired: Arc<AtomicBool>,
 }
 
 impl ClaudeAgent {
-    /// A new agent, or with `session` the one of the meeting before ("Fortsetzen").
-    fn start(config: &Config, shared: Arc<Shared>, session: Option<&str>) -> Result<Self> {
+    /// A new agent with `system` as its whole system prompt (see `live.rs`), or with `session`
+    /// the one of the meeting before ("Fortsetzen").
+    fn start(
+        config: &Config,
+        shared: Arc<Shared>,
+        session: Option<&str>,
+        system: &str,
+    ) -> Result<Self> {
         let binary = claude_binary().ok_or_else(|| {
             anyhow!(
                 "{}",
@@ -1129,8 +1102,6 @@ impl ClaudeAgent {
                 )
             )
         })?;
-        let path = agent_path();
-        let souffleur = crate::profile::current().souffleur.clone();
         let mut command = Command::new(&binary);
         command
             .args([
@@ -1142,21 +1113,15 @@ impl ClaudeAgent {
             ])
             .args(["--verbose", "--include-partial-messages"])
             .args(["--model", config.claude_model()])
-            .args(["--permission-mode", "dontAsk"])
-            .args(["--append-system-prompt", &prompt(config)])
-            // Only the built-in tools it may use: the others' descriptions were a third of the
-            // context every turn re-reads.
-            .args(["--tools", &souffleur.builtin_tools()]);
+            .args(["--system-prompt", system])
+            .args(live::bare_args());
         if let Some(session) = session {
             command.args(["--resume", session]);
         }
         command
-            // Last: the list takes every argument after it.
-            .arg("--allowedTools")
-            .args(&souffleur.allowed_tools)
-            .current_dir(agent_folder(config))
-            .env("PATH", path)
-            // Thinking costs seconds before every answer; a lookup in a meeting needs speed.
+            .current_dir(live::folder())
+            .env("PATH", agent_path())
+            // Thinking costs seconds before every answer; a meeting needs speed.
             .env(
                 "MAX_THINKING_TOKENS",
                 std::env::var("DICTATE_MEETING_THINKING").unwrap_or_else(|_| "0".into()),
@@ -1184,14 +1149,22 @@ impl ClaudeAgent {
                 }
             });
         }
-        std::thread::spawn(move || read_agent(output, shared, tail));
+        let retired = Arc::new(AtomicBool::new(false));
+        {
+            let retired = retired.clone();
+            std::thread::spawn(move || read_agent(output, shared, tail, retired));
+        }
         eprintln!(
-            "souffleur: agent {} ({}) in {}",
+            "souffleur: agent {} ({}), system prompt {} characters",
             binary.display(),
-            config.meeting_model,
-            agent_folder(config).display()
+            config.claude_model(),
+            system.len()
         );
-        Ok(ClaudeAgent { child, input })
+        Ok(ClaudeAgent {
+            child,
+            input,
+            retired,
+        })
     }
 
     fn send(&mut self, text: &str) -> Result<()> {
@@ -1204,12 +1177,18 @@ impl ClaudeAgent {
 
 impl Drop for ClaudeAgent {
     fn drop(&mut self) {
+        self.retired.store(true, Ordering::SeqCst);
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
 
-fn read_agent(output: impl Read, shared: Arc<Shared>, tail: Arc<Mutex<VecDeque<String>>>) {
+fn read_agent(
+    output: impl Read,
+    shared: Arc<Shared>,
+    tail: Arc<Mutex<VecDeque<String>>>,
+    retired: Arc<AtomicBool>,
+) {
     for line in BufReader::new(output).lines().map_while(Result::ok) {
         let Ok(event) = serde_json::from_str::<Value>(&line) else {
             continue;
@@ -1254,7 +1233,7 @@ fn read_agent(output: impl Read, shared: Arc<Shared>, tail: Arc<Mutex<VecDeque<S
             _ => {}
         }
     }
-    if shared.stopping.load(Ordering::SeqCst) {
+    if shared.stopping.load(Ordering::SeqCst) || retired.load(Ordering::SeqCst) {
         return;
     }
     let why = tail
@@ -1354,7 +1333,7 @@ pub(crate) fn usage(event: &Value) -> String {
     )
 }
 
-fn finish_turn(shared: &Shared, event: &Value) {
+fn finish_turn(shared: &Arc<Shared>, event: &Value) {
     let turn = shared.turns.lock().unwrap().pop_front();
     let shown = std::mem::take(&mut shared.draft.lock().unwrap().ids);
     shared.draft.lock().unwrap().text.clear();
@@ -1388,6 +1367,17 @@ fn finish_turn(shared: &Shared, event: &Value) {
             list = None;
         }
         Some(Turn::Listen) => {}
+        Some(Turn::Ask {
+            card,
+            question: q,
+            at: asked,
+        }) if !failed && text.trim().starts_with(live::LOOKUP) => {
+            // It needs the sources: a run with the tools answers into the same card.
+            eprintln!("souffleur: the question needs a lookup");
+            live::lookup(shared.clone(), card, q, asked);
+            found.clear();
+            list = None;
+        }
         Some(Turn::Ask {
             card,
             question: q,
@@ -1562,10 +1552,88 @@ struct Lines {
     last_final: Instant,
     /// Recent final lines of the others, for the echo check: (end, text).
     others: VecDeque<(f64, String)>,
+    /// Everything sent to the agent: (when, text), for a conversation that takes over.
+    log: Vec<(f64, String)>,
 }
 
 fn to_model(samples: &[f32], rate: u32) -> Vec<f32> {
     resample(samples.to_vec(), rate, MODEL_RATE).unwrap_or_default()
+}
+
+/// The Claude agent's rolling window: see `live.rs`.
+struct Window {
+    summary: String,
+    /// `log[..summarized]` is in the summary.
+    summarized: usize,
+    /// A summary being written: up to which line, and its answer.
+    writing: Option<(usize, Receiver<Result<String>>)>,
+    /// When the current conversation started.
+    since: Instant,
+    /// A briefing came: take over as soon as the agent is free.
+    brief: bool,
+    /// A summary is ready: take over as soon as the agent is free.
+    due: bool,
+}
+
+impl Window {
+    /// One step of the main loop: takes a finished summary, starts one when it is time;
+    /// `Some(lines)` when a fresh conversation should take over now, with those lines (all
+    /// after the summary) word for word.
+    fn step(&mut self, config: &Config, log: &[(f64, String)], busy: bool) -> Option<Vec<String>> {
+        if let Some((upto, answer)) = &self.writing {
+            match answer.try_recv() {
+                Ok(Ok(summary)) => {
+                    self.summary = summary;
+                    self.summarized = *upto;
+                    self.writing = None;
+                    self.due = true;
+                }
+                Ok(Err(e)) => {
+                    eprintln!("souffleur: summary: {e:#}");
+                    self.writing = None;
+                    // Try again a little later.
+                    self.since = Instant::now();
+                }
+                Err(_) => {}
+            }
+        }
+        if self.writing.is_none() && !self.due && self.since.elapsed() >= live::rotate_every() {
+            let cut = now() - live::window().as_secs_f64();
+            let upto = log.partition_point(|(at, _)| *at < cut);
+            if upto > self.summarized {
+                let lines: Vec<String> = log[self.summarized..upto]
+                    .iter()
+                    .map(|(_, t)| t.clone())
+                    .collect();
+                let (send, receive) = mpsc::channel();
+                let config = config.clone();
+                let summary = self.summary.clone();
+                std::thread::spawn(move || {
+                    let started = Instant::now();
+                    let result = live::summarize(&config, &summary, &lines);
+                    eprintln!(
+                        "souffleur: summary of {} messages in {:.1} s",
+                        lines.len(),
+                        started.elapsed().as_secs_f32()
+                    );
+                    let _ = send.send(result);
+                });
+                self.writing = Some((upto, receive));
+            }
+        }
+        if !(self.due || self.brief) || self.writing.is_some() || busy {
+            return None;
+        }
+        self.due = false;
+        self.brief = false;
+        self.since = Instant::now();
+        Some(
+            log[self.summarized.min(log.len())..]
+                .iter()
+                .map(|(_, t)| t.clone())
+                .collect(),
+        )
+    }
 }
 
 fn run(
@@ -1615,6 +1683,9 @@ fn run(
         ),
         stopping: AtomicBool::new(false),
         session: Mutex::new(resume.as_ref().and_then(|r| r.session.clone())),
+        config: config.clone(),
+        brief: Mutex::new(None),
+        shown: Mutex::new(Vec::new()),
     });
     shared.status(|_| {});
 
@@ -1640,30 +1711,28 @@ fn run(
         agent.send(&local_start())?;
         Some(Agent::Local(agent))
     } else {
-        match ClaudeAgent::start(&config, shared.clone(), session.as_deref()) {
+        // Claude, lean (`live.rs`): the briefing is in its system prompt, so it comes first.
+        let ready = {
+            let mut slot = setup.brief.lock().unwrap();
+            let ready = slot.ready().cloned();
+            if ready.is_some() {
+                slot.given = true;
+            }
+            ready
+        };
+        if let Some(b) = &ready
+            && session.is_none()
+        {
+            shared.transcript.lock().unwrap().brief(b);
+        }
+        *shared.brief.lock().unwrap() = ready.clone();
+        let system = live::system_prompt(&config, ready.as_ref());
+        match ClaudeAgent::start(&config, shared.clone(), session.as_deref(), &system) {
             Ok(mut agent) => {
                 if session.is_none() {
-                    let tools = crate::profile::current().souffleur.warmup_tools.clone();
-                    let ready = {
-                        let mut slot = setup.brief.lock().unwrap();
-                        let ready = slot.ready().cloned();
-                        if ready.is_some() {
-                            slot.given = true;
-                        }
-                        ready
-                    };
+                    // Loads the system prompt into the cache before anyone speaks.
                     shared.turns.lock().unwrap().push_back(Turn::Warmup);
-                    match ready {
-                        Some(b) => {
-                            shared.transcript.lock().unwrap().brief(&b);
-                            agent.send(&warmup_with_brief(
-                                &tools,
-                                &when(now()),
-                                &brief::markdown(&b),
-                            ))?;
-                        }
-                        None => agent.send(&warmup(&tools, &when(now())))?,
-                    }
+                    agent.send(&local_start())?;
                 }
                 Some(Agent::Claude(agent))
             }
@@ -1739,6 +1808,17 @@ fn run(
         unsent: Vec::new(),
         last_final: Instant::now(),
         others: VecDeque::new(),
+        log: Vec::new(),
+    };
+    // The Claude agent's rolling window (`live.rs`): the summary of log[..summarized], one being
+    // written (its end index and the answer), and when the conversation started.
+    let mut window = Window {
+        summary: String::new(),
+        summarized: 0,
+        writing: None,
+        since: Instant::now(),
+        brief: false,
+        due: false,
     };
     let mut status_at = Instant::now();
     let mut system_heard = false;
@@ -1802,6 +1882,7 @@ fn run(
                 message.push_str("\n\n");
             }
             message.push_str(&format!("[Frage] {question}"));
+            lines.log.push((now(), message.clone()));
             shared
                 .turns
                 .lock()
@@ -1827,8 +1908,42 @@ fn run(
             };
             if let Some(b) = ready {
                 shared.transcript.lock().unwrap().brief(&b);
-                shared.turns.lock().unwrap().push_back(Turn::Brief);
-                agent.brief(&b)?;
+                *shared.brief.lock().unwrap() = Some(b.clone());
+                if matches!(agent, Agent::Local(_)) {
+                    shared.turns.lock().unwrap().push_back(Turn::Brief);
+                    agent.brief(&b)?;
+                } else {
+                    // A fresh conversation with the briefing in its system prompt.
+                    window.brief = true;
+                }
+            }
+        }
+
+        // The Claude agent's window: past `rotate_every`, the lines older than `window` go into
+        // the summary (in the background), then a fresh conversation takes over.
+        if matches!(agent, Some(Agent::Claude(_)))
+            && let Some(next) = window.step(&config, &lines.log, shared.busy())
+        {
+            let system = live::system_prompt(&config, shared.brief.lock().unwrap().as_ref());
+            match ClaudeAgent::start(&config, shared.clone(), None, &system) {
+                Ok(mut fresh) => {
+                    let recap = live::recap(
+                        started,
+                        &window.summary,
+                        &shared.highlights.lock().unwrap(),
+                        &shared.shown.lock().unwrap(),
+                        &next,
+                    );
+                    eprintln!(
+                        "souffleur: a fresh conversation takes over ({} characters of recap)",
+                        recap.len()
+                    );
+                    shared.turns.lock().unwrap().push_back(Turn::Brief);
+                    fresh.send(&recap)?;
+                    // The old one goes now; its end is no problem.
+                    agent = Some(Agent::Claude(fresh));
+                }
+                Err(e) => eprintln!("souffleur: fresh conversation: {e:#}"),
             }
         }
 
@@ -1848,6 +1963,7 @@ fn run(
                 .is_some_and(|l| l.trim_end().ends_with('?'));
             if feed_now(words, asked, lines.last_final.elapsed()) {
                 let message = std::mem::take(&mut lines.unsent).join("\n");
+                lines.log.push((now(), message.clone()));
                 shared.turns.lock().unwrap().push_back(Turn::Listen);
                 agent.send(&message)?;
                 shared.status(|s| s.agent = "thinking".into());
@@ -2152,9 +2268,9 @@ fn ask_without_tools(config: &Config, input: String) -> Result<String> {
     let binary = claude_binary().context("Claude Code not found")?;
     let mut child = Command::new(&binary)
         .args(["-p", "--output-format", "text", "--no-session-persistence"])
-        .args(["--tools", ""])
+        .args(live::bare_args())
         .args(["--model", config.claude_model()])
-        .current_dir(std::env::temp_dir())
+        .current_dir(live::folder())
         .env("PATH", agent_path())
         .env("MAX_THINKING_TOKENS", "0")
         .stdin(Stdio::piped())
@@ -2672,21 +2788,6 @@ mod tests {
             !prompt(&config).contains("SOLISTIQ"),
             "the built-in profile is neutral"
         );
-    }
-
-    #[test]
-    fn warmup_loads_the_profiles_tools() {
-        let tools = [
-            "mcp__crm__search".to_string(),
-            "mcp__notion__notion-search".into(),
-        ];
-        let now = "Donnerstag, 12.11.2026, 11:05 (UTC+01:00)";
-        assert!(
-            warmup(&tools, now).contains("(select:mcp__crm__search,mcp__notion__notion-search)")
-        );
-        assert!(!warmup(&[], now).contains("select:"));
-        // The calendar's meeting needs the time.
-        assert!(warmup(&[], now).contains(now));
     }
 
     #[test]
