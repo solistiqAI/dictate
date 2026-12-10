@@ -533,13 +533,21 @@ pub fn cards(answer: &str) -> Vec<(String, String)> {
     let mut body = String::new();
     let mut flush = |title: &mut Option<String>, body: &mut String| {
         let text = body.trim().to_string();
-        if title.is_some() || !text.is_empty() {
-            out.push((title.take().unwrap_or_default(), text));
+        // A bare "## " with nothing under it (a small model writes one now and then) is no card.
+        let title = title.take().unwrap_or_default();
+        if !title.is_empty() || !text.is_empty() {
+            out.push((title, text));
         }
         body.clear();
     };
     for line in answer.lines() {
         let trimmed = line.trim_start();
+        // A heading without a title ("##") ends the card before it too.
+        let trimmed = if matches!(trimmed.trim_end(), "#" | "##" | "###") {
+            "## "
+        } else {
+            trimmed
+        };
         if let Some(heading) = trimmed
             .strip_prefix("## ")
             .or_else(|| trimmed.strip_prefix("### "))
@@ -2744,6 +2752,10 @@ mod tests {
                 ),
                 ("Offene Aufgabe".to_string(), "Angebot schicken".to_string()),
             ]
+        );
+        assert_eq!(
+            cards("## Das Wichtigste\n- a\n\n## \n"),
+            vec![("Das Wichtigste".to_string(), "- a".to_string())]
         );
         assert_eq!(
             cards("Kein Treffer in Notion."),

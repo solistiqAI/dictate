@@ -100,8 +100,11 @@ pub fn upcoming(config: &Config, now: f64) -> Result<Vec<Upcoming>> {
         .args(["--permission-mode", "dontAsk"])
         .args(["--append-system-prompt", &system])
         .args(["--effort", "low"])
-        .args(["--tools", ""])
+        // ToolSearch keeps the MCP tools' schemas deferred: without it Claude Code describes
+        // every tool of every server in full (a quarter of a million tokens a run).
+        .args(["--tools", "ToolSearch"])
         .arg("--allowedTools")
+        .arg("ToolSearch")
         .args(&tools)
         .current_dir(meeting::agent_folder(config));
     let input = format!(
