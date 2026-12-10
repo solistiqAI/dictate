@@ -33,6 +33,7 @@
 				"meeting_model": "sonnet",
 				"meeting_instructions": "",
 				"meeting_summary": false,
+				"meeting_prepare_ahead": false,
 				"local_model": "",
 				"local_url": "http://localhost:11434"
 			}
@@ -51,6 +52,7 @@
 		{ "type": "resume_meeting" },
 		{ "type": "ask_meeting", "text": "Wann war der letzte Call mit Nordlicht?" },
 		{ "type": "prepare_meeting" },
+		{ "type": "prepare_meeting", "about": "Erstgespräch mit Erika Muster, Example GmbH" },
 		{ "type": "apply_proposal", "id": 0 },
 		{ "type": "dismiss_proposal", "id": 1 },
 		{ "type": "open_panel" },
@@ -91,6 +93,7 @@
 					"meeting_model": "haiku",
 					"meeting_instructions": "Antworte auf Englisch.",
 					"meeting_summary": true,
+					"meeting_prepare_ahead": true,
 					"local_model": "gpt-oss:120b",
 					"local_url": "http://localhost:11434"
 				},

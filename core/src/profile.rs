@@ -89,7 +89,8 @@ pub struct Souffleur {
     /// Claude Code tools the agent uses without asking (`--allowedTools`): `Read`, `WebSearch`,
     /// an MCP server as `mcp__<server>`. Everything else follows the user's Claude Code settings.
     pub allowed_tools: Vec<String>,
-    /// No longer used (the meeting's agent has no tools now); profiles that set it still load.
+    /// The calendar tools (`mcp__calendar__list_events`): with `meeting_prepare_ahead` on, a short
+    /// run with only these finds the meetings ahead to prepare. Empty = it uses `allowed_tools`.
     pub warmup_tools: Vec<String>,
     /// The folder the agent works in (its CLAUDE.md, what it may read); `~/` allowed. Empty = the
     /// home folder. The user's `meeting_folder` setting wins.

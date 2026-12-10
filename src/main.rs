@@ -1,5 +1,6 @@
 //! dictate: local push-to-talk dictation for macOS (and Windows and Linux betas) with Parakeet Ultra.
 
+mod agenda;
 mod app;
 mod audio;
 mod bar;
@@ -251,6 +252,9 @@ enum SouffleurCommand {
         #[arg(long)]
         rebuild: bool,
     },
+    /// The calendar meetings with outside people in the next hour and a quarter, as the briefing
+    /// ahead of time (`meeting_prepare_ahead`) finds them.
+    Agenda,
     /// The saved meetings, newest first: number, start, lines, answers, first topic.
     List {
         /// How many.
@@ -817,6 +821,19 @@ fn saved_meetings(command: SouffleurCommand) -> Result<()> {
     let folder = meeting::folder();
     let saved = meeting::saved(&folder);
     match command {
+        SouffleurCommand::Agenda => {
+            let config = config::Config::load(&config::Config::path()).unwrap_or_default();
+            let started = std::time::Instant::now();
+            let found = agenda::upcoming(&config, meeting::now())?;
+            eprintln!(
+                "{} meeting(s) in {:.1} s",
+                found.len(),
+                started.elapsed().as_secs_f32()
+            );
+            for m in found {
+                println!("{}", m.about);
+            }
+        }
         SouffleurCommand::Material { rebuild } => {
             if rebuild {
                 let config = config::Config::load(&config::Config::path()).unwrap_or_default();

@@ -133,6 +133,11 @@ pub struct Config {
     /// copy and share. Off when another tool already records the meeting.
     #[serde(default)]
     pub meeting_summary: bool,
+    /// Prepare the briefing (the profile's `prepare_prompt`) on its own about ten minutes before
+    /// each calendar meeting with people from outside, so it is ready when the meeting starts.
+    /// Costs a short Claude run each hour (it reads the calendar) and a briefing per meeting.
+    #[serde(default)]
+    pub meeting_prepare_ahead: bool,
     /// The folder the agent works in (its CLAUDE.md/AGENTS.md, the repos it can read); empty =
     /// the profile's folder when it exists, else the home folder.
     #[serde(default)]
@@ -371,6 +376,7 @@ impl Default for Config {
             local_url: default_local_url(),
             meeting_instructions: String::new(),
             meeting_summary: false,
+            meeting_prepare_ahead: false,
             meeting_folder: String::new(),
             dictionary: Dictionary::default(),
             triggers: default_triggers(),

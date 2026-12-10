@@ -80,6 +80,7 @@ function initialState(): State {
 			meeting_model: 'sonnet',
 			meeting_instructions: '',
 			meeting_summary: false,
+			meeting_prepare_ahead: false,
 			local_model: '',
 			local_url: 'http://localhost:11434'
 		},

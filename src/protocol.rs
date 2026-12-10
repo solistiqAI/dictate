@@ -61,7 +61,11 @@ pub enum Request {
         text: String,
     },
     /// The briefing before a meeting (the profile's `prepare_prompt`); shows the side panel.
-    PrepareMeeting,
+    /// `about` ("Mit wem? Worum geht's?") names the meeting instead of the calendar.
+    PrepareMeeting {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        about: String,
+    },
     /// After a meeting: write this proposal (only its kind's tool), or set it aside.
     ApplyProposal {
         id: usize,
@@ -361,6 +365,9 @@ pub struct PageConfig {
     /// Minutes after each meeting ("Protokoll"), local only.
     #[serde(default)]
     pub meeting_summary: bool,
+    /// The briefing on its own ten minutes before calendar meetings with people from outside.
+    #[serde(default)]
+    pub meeting_prepare_ahead: bool,
     /// `meeting_model = "local"`: the model's name and the server it answers on.
     #[serde(default)]
     pub local_model: String,
@@ -392,6 +399,7 @@ impl PageConfig {
             meeting_model: config.meeting_model.clone(),
             meeting_instructions: config.meeting_instructions.clone(),
             meeting_summary: config.meeting_summary,
+            meeting_prepare_ahead: config.meeting_prepare_ahead,
             local_model: config.local_model.clone(),
             local_url: config.local_url.clone(),
         }
@@ -424,6 +432,7 @@ impl PageConfig {
             meeting_model: self.meeting_model.clone(),
             meeting_instructions: self.meeting_instructions.clone(),
             meeting_summary: self.meeting_summary,
+            meeting_prepare_ahead: self.meeting_prepare_ahead,
             local_model: self.local_model.clone(),
             local_url: if self.local_url.trim().is_empty() {
                 base.local_url.clone()

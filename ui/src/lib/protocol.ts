@@ -63,6 +63,8 @@ export interface Config {
 	meeting_instructions: string;
 	/** After each meeting, minutes ("Protokoll") beside the transcript, local only. */
 	meeting_summary: boolean;
+	/** The briefing on its own about ten minutes before calendar meetings with outside people. */
+	meeting_prepare_ahead: boolean;
 	/** meeting_model "local": the model's name on the local server ("gpt-oss:120b"). */
 	local_model: string;
 	/** Where the local model answers (Anthropic's Messages API, e.g. Ollama). */
@@ -240,7 +242,8 @@ export type Request =
 	| { type: 'stop_meeting' }
 	| { type: 'resume_meeting' }
 	| { type: 'ask_meeting'; text: string }
-	| { type: 'prepare_meeting' }
+	/** `about` ("Mit wem? Worum geht's?"): the meeting, instead of the calendar's. */
+	| { type: 'prepare_meeting'; about?: string }
 	| { type: 'apply_proposal'; id: number }
 	| { type: 'dismiss_proposal'; id: number }
 	| { type: 'open_panel' }

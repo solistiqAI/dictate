@@ -43,6 +43,9 @@ pub struct Slot {
     pub given: bool,
     /// Bumped when the briefing is thrown away: a preparation still running then writes nothing.
     pub generation: u64,
+    /// Made ahead for a calendar meeting starting then (unix seconds, `agenda.rs`); `None`: asked
+    /// for by the person.
+    pub planned: Option<f64>,
 }
 
 pub type BriefSlot = Arc<Mutex<Slot>>;
@@ -61,6 +64,13 @@ impl Slot {
         self.brief = None;
         self.given = false;
         self.generation += 1;
+        self.planned = None;
+    }
+
+    /// A briefing made ahead for a meeting that began more than half an hour ago and never ran
+    /// here: it is not for the meeting starting now.
+    pub fn missed(&self, now: f64) -> bool {
+        self.planned.is_some_and(|start| now > start + 30.0 * 60.0)
     }
 }
 
@@ -80,12 +90,21 @@ pub fn can_prepare() -> bool {
         .is_empty()
 }
 
-/// Starts the preparation in its own thread: the slot and the sink get every step.
-pub fn start_prepare(config: Config, slot: BriefSlot, sink: Sink) {
+/// Starts the preparation in its own thread: the slot and the sink get every step. `about` names
+/// the meeting instead of the calendar ("Mit wem? Worum geht's?", or a calendar meeting made
+/// ahead); `planned` is that meeting's start when it is made ahead.
+pub fn start_prepare(
+    config: Config,
+    slot: BriefSlot,
+    sink: Sink,
+    about: Option<String>,
+    planned: Option<f64>,
+) {
     let generation = {
         let mut slot = slot.lock().unwrap();
         slot.brief = Some(preparing(""));
         slot.given = false;
+        slot.planned = planned;
         slot.generation
     };
     sink(Update::Brief(Some(preparing(""))));
@@ -99,7 +118,9 @@ pub fn start_prepare(config: Config, slot: BriefSlot, sink: Sink) {
             drop(s);
             sink(Update::Brief(Some(brief)));
         };
-        let brief = prepare(&config, None, &|activity| publish(preparing(activity)));
+        let brief = prepare(&config, about.as_deref(), &|activity| {
+            publish(preparing(activity))
+        });
         publish(brief);
     });
 }

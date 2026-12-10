@@ -39,6 +39,21 @@
 		stopFor = null;
 		send({ type: 'resume_meeting' });
 	}
+
+	// "Mit wem? Worum geht's?": a meeting not in the calendar; the briefing takes it instead.
+	let about = $state('');
+	const canPrepare = $derived(!!meeting?.can_prepare && !meeting?.brief);
+
+	function start() {
+		if (canPrepare && about.trim()) send({ type: 'prepare_meeting', about: about.trim() });
+		send({ type: 'start_meeting' });
+		about = '';
+	}
+
+	function prepare() {
+		send({ type: 'prepare_meeting', about: about.trim() });
+		about = '';
+	}
 	const cards = $derived(meeting ? [...meeting.cards].reverse() : []);
 	// Raised: the newest answer, and questions still being looked up above it.
 	const lead = $derived(cards.findIndex((c) => !c.pending));
@@ -229,16 +244,21 @@
 								>{t('panel.resume')}</button
 							>
 						{:else}
-							<button type="button" class="btn primary big" onclick={() => send({ type: 'start_meeting' })}
-								>{t('panel.start')}</button
-							>
-							{#if meeting?.can_prepare && !brief}
+							{#if canPrepare}
+								<input
+									class="field about"
+									type="text"
+									aria-label={t('panel.about')}
+									title={t('panel.about.title')}
+									placeholder={t('panel.about')}
+									bind:value={about}
+								/>
+							{/if}
+							<button type="button" class="btn primary big" onclick={start}>{t('panel.start')}</button>
+							{#if canPrepare}
 								<p class="muted or">{t('panel.idle.prepare')}</p>
-								<button
-									type="button"
-									class="btn"
-									title={t('panel.prepare.title')}
-									onclick={() => send({ type: 'prepare_meeting' })}>{t('panel.prepare')}</button
+								<button type="button" class="btn" title={t('panel.prepare.title')} onclick={prepare}
+									>{t('panel.prepare')}</button
 								>
 							{/if}
 						{/if}
@@ -503,6 +523,14 @@
 	.empty .or {
 		margin-top: 14px;
 		margin-bottom: 6px;
+	}
+	.about {
+		margin-top: 16px;
+		width: min(100%, 280px);
+		text-align: center;
+	}
+	.about + .big {
+		margin-top: 8px;
 	}
 	.big {
 		margin-top: 16px;

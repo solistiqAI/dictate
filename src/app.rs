@@ -96,6 +96,8 @@ enum Ui {
     Page(From, Request),
     /// The running Souffleur: a line, a card, its status, its end.
     Meeting(meeting::Update),
+    /// A calendar meeting to prepare now, ahead of its start (`agenda.rs`).
+    PrepareAhead(crate::agenda::Upcoming),
     /// A button on the overlay card (`overlay::COPY`, `overlay::CLOSE`, …).
     OverlayClick(isize),
     /// Corrections the user made in the text field after a paste: `sure` ones are learned at
@@ -226,6 +228,15 @@ pub fn run(settings: Settings) -> Result<()> {
         let proxy = proxy.clone();
         let tx = tx.clone();
         std::thread::spawn(move || worker(settings, rx, tx, proxy));
+    }
+    {
+        // Briefings ahead of calendar meetings, when switched on (`meeting_prepare_ahead`).
+        let proxy = std::sync::Mutex::new(proxy.clone());
+        std::thread::spawn(move || {
+            crate::agenda::watch(move |upcoming| {
+                let _ = proxy.lock().unwrap().send_event(Ui::PrepareAhead(upcoming));
+            })
+        });
     }
 
     let mut tray: Option<(TrayIcon, Items)> = None;
@@ -380,6 +391,34 @@ pub fn run(settings: Settings) -> Result<()> {
                     m.stop();
                 }
                 panel = None;
+            }
+            Event::UserEvent(Ui::PrepareAhead(upcoming)) => {
+                // A calendar meeting with people from outside starts in about ten minutes: its
+                // briefing now, unless a meeting runs, one is being made, or the person's own
+                // (or this one) is waiting.
+                let mut slot = brief_slot.lock().unwrap();
+                let waiting = slot.brief.as_ref().is_some_and(|b| b.state != "failed")
+                    && !slot.given
+                    && (slot.planned.is_none() || slot.planned == Some(upcoming.start));
+                if meeting.is_none()
+                    && crate::brief::can_prepare()
+                    && !slot.preparing()
+                    && !waiting
+                {
+                    slot.clear();
+                    drop(slot);
+                    proposals.clear();
+                    view.proposals.clear();
+                    view.summary.clear();
+                    eprintln!("souffleur: preparing ahead for {}", upcoming.about);
+                    crate::brief::start_prepare(
+                        config.clone(),
+                        brief_slot.clone(),
+                        meeting_sink(&proxy),
+                        Some(upcoming.about),
+                        Some(upcoming.start),
+                    );
+                }
             }
             Event::UserEvent(Ui::Meeting(update)) => {
                 let event = match update {
@@ -972,7 +1011,7 @@ pub fn run(settings: Settings) -> Result<()> {
                         Some(_) => {}
                         None => note(&text::named(text::souffleur_not_running())),
                     },
-                    Request::PrepareMeeting => {
+                    Request::PrepareMeeting { about } => {
                         show_panel = true;
                         if meeting.is_none()
                             && crate::brief::can_prepare()
@@ -981,10 +1020,13 @@ pub fn run(settings: Settings) -> Result<()> {
                             brief_slot.lock().unwrap().clear();
                             proposals.clear();
                             view.proposals.clear();
+                            let about = about.trim();
                             crate::brief::start_prepare(
                                 config.clone(),
                                 brief_slot.clone(),
                                 meeting_sink(&proxy),
+                                (!about.is_empty()).then(|| about.to_string()),
+                                None,
                             );
                         }
                     }
@@ -1141,8 +1183,12 @@ pub fn run(settings: Settings) -> Result<()> {
         if begin_meeting && meeting.is_none() {
             {
                 // A briefing a meeting already had belongs to that one; one made just now stays.
+                // So does one made ahead for a calendar meeting that is long past.
                 let mut slot = brief_slot.lock().unwrap();
-                if slot.given || slot.brief.as_ref().is_some_and(|b| b.state == "failed") {
+                if slot.given
+                    || slot.missed(meeting::now())
+                    || slot.brief.as_ref().is_some_and(|b| b.state == "failed")
+                {
                     slot.clear();
                 }
             }
@@ -1151,6 +1197,8 @@ pub fn run(settings: Settings) -> Result<()> {
                     config.clone(),
                     brief_slot.clone(),
                     meeting_sink(&proxy),
+                    None,
+                    None,
                 );
             }
             meeting = Some(start_meeting(

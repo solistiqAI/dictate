@@ -186,6 +186,15 @@
 			onchange={(v) => setConfig(data.config, { meeting_summary: v })}
 		/>
 	</Row>
+	{#if meeting?.can_prepare}
+		<Row label={t('meeting.prepare_ahead')} hint={t('meeting.prepare_ahead.hint')}>
+			<Toggle
+				label={t('meeting.prepare_ahead')}
+				checked={data.config.meeting_prepare_ahead}
+				onchange={(v) => setConfig(data.config, { meeting_prepare_ahead: v })}
+			/>
+		</Row>
+	{/if}
 	<div class="instructions">
 		<label for="meeting-instructions">{t('meeting.instructions')}</label>
 		<div class="hint">{t('meeting.instructions.hint')}</div>
