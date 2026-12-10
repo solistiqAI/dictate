@@ -789,6 +789,19 @@ impl Transcript {
         self.write(&text);
     }
 
+    /// The person's note on the meeting ("Mit wem? Worum geht's?"): kept with the meeting, here
+    /// in its transcript on this computer and nowhere else.
+    fn note(&mut self, note: &str) {
+        let note = note.trim();
+        if note.is_empty() {
+            return;
+        }
+        let mut text = format!("> **{}:** ", crate::text::pick("Notiz", "Note"));
+        text.push_str(&note.replace('\n', "\n> "));
+        text.push_str("\n\n");
+        self.write(&text);
+    }
+
     /// At the end of the file: the last "Das Wichtigste".
     fn highlights(&mut self, list: &[String]) {
         if list.is_empty() {
@@ -1740,6 +1753,9 @@ fn run(
         *shared.brief.lock().unwrap() = ready.clone();
         let note = setup.brief.lock().unwrap().note.clone();
         let system = live::system_prompt(&config, ready.as_ref(), &note);
+        if session.is_none() {
+            shared.transcript.lock().unwrap().note(&note);
+        }
         *shared.note.lock().unwrap() = note;
         match ClaudeAgent::start(&config, shared.clone(), session.as_deref(), &system) {
             Ok(mut agent) => {

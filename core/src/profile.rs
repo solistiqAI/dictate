@@ -126,23 +126,134 @@ pub struct Souffleur {
     pub follow_up_tools: BTreeMap<String, String>,
 }
 
+/// What an MCP tool's name (after `mcp__<server>__` and a server's own prefix such as `notion-`)
+/// may start with to count as reading.
+const READ_VERBS: &[&str] = &[
+    "search", "get", "list", "read", "fetch", "query", "view", "find", "whoami",
+];
+/// Words that make a tool a writing one whatever it starts with.
+const WRITE_WORDS: &[&str] = &[
+    "create", "update", "delete", "send", "draft", "reply", "forward", "trash", "write", "post",
+    "upload", "share", "move", "label", "apply", "set_", "remove", "cancel", "book", "respond",
+    "comment", "edit", "insert", "append", "copy", "decide", "confirm", "log_", "mark", "undo",
+    "submit", "save", "attach", "close", "link", "import", "download", "spam", "restore",
+];
+/// Built-in Claude Code tools that only read (or search the web).
+const READ_BUILTINS: &[&str] = &[
+    "Read",
+    "Grep",
+    "Glob",
+    "LS",
+    "WebSearch",
+    "WebFetch",
+    "ToolSearch",
+];
+/// Shell commands a `Bash(…)` rule may allow: only reading ones (`gh api` can write, so it is
+/// not among them; nor is a bare `gh`).
+const READ_COMMANDS: &[&str] = &[
+    "gh issue view",
+    "gh issue list",
+    "gh pr view",
+    "gh pr list",
+    "gh pr diff",
+    "gh release view",
+    "gh release list",
+    "gh repo view",
+    "gh search",
+    "git log",
+    "git show",
+    "git diff",
+    "git blame",
+];
+
+/// Whether an `--allowedTools` entry only reads: a named MCP tool whose name says so (a whole
+/// server, `mcp__x`, also grants its writing tools: no), a reading built-in tool, or a `Bash(…)`
+/// rule for a reading command. Everything the Souffleur runs before and during a meeting gets only
+/// these; writing is only for "Übernehmen" (`follow_up_tools`), one tool at a time.
+pub fn reads_only(tool: &str) -> bool {
+    let tool = tool.trim();
+    if let Some(rest) = tool.strip_prefix("mcp__") {
+        let Some((_, name)) = rest.split_once("__") else {
+            return false;
+        };
+        let name = name.to_ascii_lowercase();
+        let name = name
+            .strip_prefix("notion-")
+            .or_else(|| name.strip_prefix("slack_"))
+            .unwrap_or(&name);
+        return READ_VERBS.iter().any(|v| name.starts_with(v))
+            && !WRITE_WORDS.iter().any(|w| name.contains(w));
+    }
+    if let Some(rule) = tool.strip_prefix("Bash(") {
+        let rule = rule.strip_suffix(')').unwrap_or(rule);
+        // One exact `gh api` read (no wildcard after it, no method or fields): a GET.
+        if let Some(call) = rule.strip_prefix("gh api ") {
+            return !rule.ends_with('*')
+                && ![
+                    " -X",
+                    "--method",
+                    " -f ",
+                    " -F ",
+                    "--field",
+                    "--raw-field",
+                    "--input",
+                ]
+                .iter()
+                .any(|flag| call.contains(flag))
+                && !call.contains(['|', ';', '&', '`', '$', '>']);
+        }
+        let command = rule.trim_end_matches(":*").trim();
+        if command.contains(['|', ';', '&', '`', '$', '>']) {
+            return false;
+        }
+        return READ_COMMANDS
+            .iter()
+            .any(|c| command == *c || command.starts_with(&format!("{c} ")));
+    }
+    READ_BUILTINS.contains(&tool)
+}
+
+/// The entries of `tools` that only read (`reads_only`); what it leaves out goes to the log.
+pub fn read_only(tools: &[String]) -> Vec<String> {
+    let (kept, left): (Vec<String>, Vec<String>) =
+        tools.iter().cloned().partition(|t| reads_only(t));
+    if !left.is_empty() {
+        eprintln!(
+            "souffleur: tools left out (not read-only): {}",
+            left.join(", ")
+        );
+    }
+    kept
+}
+
+/// The built-in Claude Code tools of a tool list (`--tools`): `Bash(gh pr view:*)` counts as
+/// `Bash`, plus `ToolSearch`, which loads the MCP tools.
+pub fn builtin_tools_of(tools: &[String]) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for tool in tools {
+        let name = tool.split('(').next().unwrap_or_default().trim();
+        if !name.is_empty() && !name.starts_with("mcp__") && !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    if !out.contains(&"ToolSearch") {
+        out.push("ToolSearch");
+    }
+    out.join(",")
+}
+
 impl Souffleur {
-    /// The built-in Claude Code tools the agent gets at all (`--tools`): those of
-    /// `allowed_tools` (`Bash(gh:*)` counts as `Bash`), plus `ToolSearch`, which loads the MCP
-    /// tools. Every other built-in tool (Edit, Write, Agent, …) is not even described to the
-    /// model: a meeting needs none, and their descriptions cost a third of every turn's context.
+    /// `allowed_tools`, only the reading ones: what the preparation, the material, a lookup in
+    /// the meeting and the calendar run get (`read_only`).
+    pub fn read_tools(&self) -> Vec<String> {
+        read_only(&self.allowed_tools)
+    }
+
+    /// The built-in Claude Code tools of `read_tools` (`--tools`). Every other built-in tool
+    /// (Edit, Write, Agent, …) is not even described to the model: a meeting needs none, and
+    /// their descriptions cost a third of every turn's context.
     pub fn builtin_tools(&self) -> String {
-        let mut tools: Vec<&str> = Vec::new();
-        for tool in &self.allowed_tools {
-            let name = tool.split('(').next().unwrap_or_default().trim();
-            if !name.is_empty() && !name.starts_with("mcp__") && !tools.contains(&name) {
-                tools.push(name);
-            }
-        }
-        if !tools.contains(&"ToolSearch") {
-            tools.push("ToolSearch");
-        }
-        tools.join(",")
+        builtin_tools_of(&self.read_tools())
     }
 }
 
@@ -462,6 +573,79 @@ pub fn describe_from(profile: &Profile, from: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_reading_tools_pass() {
+        for tool in [
+            "mcp__crm__search",
+            "mcp__crm__get_account",
+            "mcp__crm__list_tasks",
+            "mcp__notion__notion-fetch",
+            "mcp__notion__notion-query-data-sources",
+            "mcp__calendar__list_events",
+            "mcp__gmail__get_thread",
+            "mcp__plugin_slack_slack__slack_read_thread",
+            "Read",
+            "WebSearch",
+            "ToolSearch",
+            "Bash(gh pr view:*)",
+            "Bash(git log:*)",
+            r#"Bash(gh api repos/example/brand/contents/faq.md -H "Accept: application/vnd.github.raw")"#,
+        ] {
+            assert!(reads_only(tool), "{tool}");
+        }
+        for tool in [
+            // A whole server grants its writing tools too.
+            "mcp__crm",
+            "mcp__claude_ai_Google_Calendar",
+            "mcp__claude_ai_Gmail",
+            "mcp__calendar__create_event",
+            "mcp__calendar__update_event",
+            "mcp__calendar__respond_to_event",
+            "mcp__gmail__send_message",
+            "mcp__gmail__create_draft",
+            "mcp__gmail__reply",
+            "mcp__crm__create_task",
+            "mcp__crm__log_interaction",
+            "mcp__crm__create_mail_draft",
+            "mcp__crm__update_account",
+            "mcp__crm__decide_alert",
+            "mcp__notion__notion-update-page",
+            "mcp__notion__notion-create-comment",
+            "mcp__drive__download_file_content",
+            "mcp__plugin_slack_slack__slack_send_message",
+            "Bash(gh:*)",
+            "Bash(gh api:*)",
+            "Bash(gh api repos/example/brand/contents/faq.md:*)",
+            "Bash(gh api repos/example/issues -X POST -f title=x)",
+            "Bash(gh pr view 1; gh pr merge 1)",
+            "Bash",
+            "Write",
+            "Edit",
+            "Agent",
+        ] {
+            assert!(!reads_only(tool), "{tool}");
+        }
+        let souffleur = Souffleur {
+            allowed_tools: vec![
+                "mcp__crm__search".into(),
+                "mcp__crm__create_task".into(),
+                "mcp__claude_ai_Gmail".into(),
+                "Bash(gh:*)".into(),
+                "Bash(gh pr view:*)".into(),
+                "Write".into(),
+            ],
+            ..Souffleur::default()
+        };
+        assert_eq!(
+            souffleur.read_tools(),
+            vec![
+                "mcp__crm__search".to_string(),
+                "Bash(gh pr view:*)".to_string()
+            ]
+        );
+        assert_eq!(souffleur.builtin_tools(), "Bash,ToolSearch");
+    }
 
     #[test]
     fn the_built_in_profile_is_neutral() {

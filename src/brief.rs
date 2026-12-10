@@ -381,7 +381,7 @@ pub fn quick(config: &Config, note: &str) -> Result<Quick> {
         .args(["--tools", "ToolSearch"])
         .arg("--allowedTools")
         .arg("ToolSearch")
-        .args(&souffleur.quick_tools)
+        .args(crate::profile::read_only(&souffleur.quick_tools))
         .current_dir(meeting::agent_folder(config));
     let input = format!(
         "{} {}. {} {note}",
@@ -499,7 +499,7 @@ pub fn prepare(
         ])
         .args(["--tools", &souffleur.builtin_tools()])
         .arg("--allowedTools")
-        .args(&souffleur.allowed_tools)
+        .args(souffleur.read_tools())
         .current_dir(meeting::agent_folder(config));
     let mut input = format!(
         "{} {}",
@@ -958,6 +958,65 @@ fn run_text(mut command: Command, input: &str, timeout: Duration) -> Result<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The person's note (and everything else said before and in a meeting) must never reach a
+    /// tool that writes (a calendar invite, a mail, the CRM, Notion): every run before and during
+    /// a meeting gets its tools through the read-only filter (`profile::read_only`), the live
+    /// agent and the note's update none at all. Only "Übernehmen" (`apply`) passes one writing
+    /// tool, the proposal's own. This fails when a run passes a tool list unfiltered.
+    #[test]
+    fn no_run_that_sees_the_note_can_write() {
+        let sources = [
+            ("brief.rs", include_str!("brief.rs")),
+            ("meeting/live.rs", include_str!("meeting/live.rs")),
+            ("material.rs", include_str!("material.rs")),
+            ("agenda.rs", include_str!("agenda.rs")),
+            ("meeting.rs", include_str!("meeting.rs")),
+        ];
+        let mut runs = 0;
+        for (file, source) in sources {
+            let lines: Vec<&str> = source.lines().collect();
+            for (i, line) in lines.iter().enumerate() {
+                if !line.contains("\"--allowedTools\"") || line.trim_start().starts_with("if !") {
+                    continue;
+                }
+                // "Übernehmen": the proposal's one tool, after the person's click.
+                if line.contains("tool, \"ToolSearch\"") {
+                    let before = lines[..i].iter().rev().find(|l| l.contains("fn ")).unwrap();
+                    assert!(before.contains("fn apply"), "{file}:{}: {before}", i + 1);
+                    continue;
+                }
+                runs += 1;
+                let after = lines[i + 1..(i + 4).min(lines.len())].join("\n");
+                assert!(
+                    after.contains("read_tools()") || after.contains("read_only("),
+                    "{file}:{}: tools not through the read-only filter:\n{after}",
+                    i + 1
+                );
+            }
+            for raw in [
+                "&souffleur.allowed_tools)",
+                "&souffleur.quick_tools)",
+                "souffleur.warmup_tools.clone()",
+            ] {
+                let unfiltered = source
+                    .lines()
+                    .filter(|l| {
+                        l.contains(raw)
+                            && !l.contains("read_only(")
+                            && !l.trim_start().starts_with('"')
+                    })
+                    .count();
+                assert_eq!(unfiltered, 0, "{file}: {raw}");
+            }
+        }
+        // The preparation, the quick briefing, a lookup, the material, the calendar run.
+        assert_eq!(runs, 5);
+        // The live agent and the note's update: no tools, no MCP servers, no settings.
+        let bare = meeting::bare_args().join(" ");
+        assert!(bare.contains("--tools  --strict-mcp-config"), "{bare}");
+        assert!(bare.contains(r#"{"mcpServers":{}}"#) && bare.contains("--setting-sources "));
+    }
 
     #[test]
     fn a_quick_answer_is_a_briefing_candidates_or_nothing() {

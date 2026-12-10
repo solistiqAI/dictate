@@ -229,7 +229,7 @@ pub(super) fn lookup(shared: Arc<Shared>, card: usize, question: String, at: f64
             .args(["--append-system-prompt", &prompt(&config)])
             .args(["--tools", &souffleur.builtin_tools()])
             .arg("--allowedTools")
-            .args(&souffleur.allowed_tools)
+            .args(souffleur.read_tools())
             .current_dir(agent_folder(&config))
             .env("MAX_THINKING_TOKENS", "0");
         let mut input = String::new();

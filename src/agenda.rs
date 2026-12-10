@@ -83,11 +83,6 @@ fn due(meeting: &Upcoming, now: f64) -> bool {
 /// The meetings with people from outside that start within the next hour and a quarter.
 pub fn upcoming(config: &Config, now: f64) -> Result<Vec<Upcoming>> {
     let souffleur = crate::profile::current().souffleur.clone();
-    let tools = if souffleur.warmup_tools.is_empty() {
-        souffleur.allowed_tools.clone()
-    } else {
-        souffleur.warmup_tools.clone()
-    };
     let binary = meeting::claude_binary().context("Claude Code not found")?;
     let system = AGENDA_PROMPT
         .replace("{from}", &clock(now))
@@ -105,7 +100,13 @@ pub fn upcoming(config: &Config, now: f64) -> Result<Vec<Upcoming>> {
         .args(["--tools", "ToolSearch"])
         .arg("--allowedTools")
         .arg("ToolSearch")
-        .args(&tools)
+        .args(crate::profile::read_only(
+            if souffleur.warmup_tools.is_empty() {
+                &souffleur.allowed_tools
+            } else {
+                &souffleur.warmup_tools
+            },
+        ))
         .current_dir(meeting::agent_folder(config));
     let input = format!(
         "{} {}",

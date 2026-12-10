@@ -109,7 +109,7 @@ pub fn build(config: &Config) -> Result<(PathBuf, usize)> {
         .args(["--append-system-prompt", &system])
         .args(["--tools", &souffleur.builtin_tools()])
         .arg("--allowedTools")
-        .args(&souffleur.allowed_tools)
+        .args(souffleur.read_tools())
         .current_dir(meeting::agent_folder(config));
     let started = Instant::now();
     eprintln!("souffleur material: building with {}", config.prepare_model);

@@ -325,11 +325,41 @@ enum ProfileCommand {
     Install { source: String },
     /// Fetch the installed profile's `update_from` again now (the app does it once a day).
     Update,
+    /// Check a profile file without installing it: what it says, and the Souffleur tools that
+    /// are left out because they could write.
+    Check { file: PathBuf },
 }
 
 fn profile_command(command: Option<ProfileCommand>) -> Result<()> {
     match command.unwrap_or(ProfileCommand::Show) {
         ProfileCommand::Show => print!("{}", profile::describe(&profile::current())),
+        ProfileCommand::Check { file } => {
+            let checked = profile::Profile::parse(&std::fs::read_to_string(&file)?)?;
+            print!("{}", profile::describe(&checked));
+            let s = &checked.souffleur;
+            for (key, tools) in [
+                ("allowed_tools", &s.allowed_tools),
+                ("quick_tools", &s.quick_tools),
+                ("warmup_tools", &s.warmup_tools),
+            ] {
+                let left: Vec<&String> = tools.iter().filter(|t| !profile::reads_only(t)).collect();
+                println!(
+                    "{key}: {} read-only{}",
+                    tools.len() - left.len(),
+                    if left.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            ", left out (could write): {}",
+                            left.iter()
+                                .map(|t| t.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    }
+                );
+            }
+        }
         ProfileCommand::Install { source } => {
             let installed = profile::install(&source)?;
             print!("{}", profile::describe(&installed));
