@@ -159,6 +159,10 @@ pub struct Prompts {
     pub local_rules: String,
     /// The minutes.
     pub summary: String,
+    /// The Souffleur's agent with the profile's tools (`meeting-prompt.txt`).
+    pub meeting: String,
+    /// The final key facts after a meeting (`meeting-final-prompt.txt`).
+    pub meeting_final: String,
 }
 
 /// The placeholders each replaceable prompt must keep: Dictate fills them in or reads the answer
@@ -177,6 +181,8 @@ pub const PROMPT_PLACEHOLDERS: &[(&str, &[&str])] = &[
     ("local", &["{highlights}"]),
     ("local_rules", &["{highlights}"]),
     ("summary", &["{title}"]),
+    ("meeting", &["{highlights}", "{suggestion}"]),
+    ("meeting_final", &["{highlights}"]),
 ];
 
 impl Prompts {
@@ -196,6 +202,8 @@ impl Prompts {
             "local" => &self.local,
             "local_rules" => &self.local_rules,
             "summary" => &self.summary,
+            "meeting" => &self.meeting,
+            "meeting_final" => &self.meeting_final,
             _ => "",
         }
     }

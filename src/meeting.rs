@@ -1024,13 +1024,13 @@ pub(crate) fn agent_folder(config: &Config) -> PathBuf {
     crate::profile::current().agent_folder(&config.meeting_folder)
 }
 
-/// `meeting-prompt.txt` in the UI language (the answers' language, the heading of the key facts),
+/// `meeting-prompt.txt` (or the profile's `meeting` prompt) in the UI language (the answers' language, the heading of the key facts),
 /// then what the profile says about the user and their sources, then the user's own
 /// instructions.
 pub fn prompt(config: &Config) -> String {
     let (language, suggestion) =
         crate::text::pick(("German", "Vorschlag"), ("English", "Suggestion"));
-    let mut prompt = PROMPT
+    let mut prompt = crate::prompts::get("meeting", PROMPT)
         .replace("{language}", language)
         .replace("{highlights}", highlights_heading())
         .replace("{suggestion}", suggestion);
@@ -2282,7 +2282,7 @@ fn final_highlights(
     list: &[String],
 ) -> Result<Option<Vec<String>>> {
     let language = crate::text::pick("German", "English");
-    let mut input = FINAL_PROMPT
+    let mut input = crate::prompts::get("meeting_final", FINAL_PROMPT)
         .replace("{language}", language)
         .replace("{highlights}", highlights_heading());
     input.push_str("\n<transcript>\n");

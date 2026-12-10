@@ -37,6 +37,8 @@ mod tests {
             ("local", include_str!("meeting-local-prompt.txt")),
             ("local_rules", include_str!("meeting-local-rules.txt")),
             ("summary", include_str!("meeting-summary-prompt.txt")),
+            ("meeting", include_str!("meeting-prompt.txt")),
+            ("meeting_final", include_str!("meeting-final-prompt.txt")),
         ];
         for (key, needed) in crate::profile::PROMPT_PLACEHOLDERS {
             let (_, text) = builtin.iter().find(|(k, _)| k == key).unwrap();
