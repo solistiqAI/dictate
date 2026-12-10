@@ -52,7 +52,11 @@ pub enum Request {
     },
     OpenFolder,
     /// Souffleur: start listening (opens the side panel), stop.
-    StartMeeting,
+    /// `note` ("Mit wem? Worum geht's?"): what the person wrote about the call.
+    StartMeeting {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        note: String,
+    },
     StopMeeting,
     /// "Fortsetzen": the meeting that stopped last goes on (same transcript, same agent).
     ResumeMeeting,
@@ -61,10 +65,14 @@ pub enum Request {
         text: String,
     },
     /// The briefing before a meeting (the profile's `prepare_prompt`); shows the side panel.
-    /// `about` ("Mit wem? Worum geht's?") names the meeting instead of the calendar.
+    /// `about` ("Mit wem? Worum geht's?"): the person's note; it adds to the calendar and wins.
     PrepareMeeting {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         about: String,
+    },
+    /// The quick briefing's candidates: this one is meant.
+    ChooseCandidate {
+        name: String,
     },
     /// After a meeting: write this proposal (only its kind's tool), or set it aside.
     ApplyProposal {
@@ -199,13 +207,19 @@ pub struct MeetingView {
 /// The briefing: a separate agent run before or at the start of the meeting.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MeetingBrief {
-    /// preparing | ready | failed
+    /// preparing | ready | failed | choose
     pub state: String,
     /// What meeting, with whom, when.
     pub title: String,
     /// While preparing: what it reads now; when failed: why.
     pub activity: String,
     pub sections: Vec<MeetingBriefSection>,
+    /// A quick briefing (a call that starts now): the full one replaces it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quick: bool,
+    /// State "choose": the person's words fit these records; a click picks one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<String>,
     /// For a meeting on the local model: what it gets as context (compact, written with the
     /// briefing). Not for the page.
     #[serde(skip)]

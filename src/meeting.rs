@@ -932,6 +932,8 @@ struct Shared {
     config: Config,
     /// The briefing the agent has (for a lookup's context).
     brief: Mutex<Option<MeetingBrief>>,
+    /// The person's note on the meeting (for a lookup's context).
+    note: Mutex<String>,
     /// The cards shown so far, one line each, for a conversation that takes over.
     shown: Mutex<Vec<String>>,
 }
@@ -1694,6 +1696,7 @@ fn run(
         session: Mutex::new(resume.as_ref().and_then(|r| r.session.clone())),
         config: config.clone(),
         brief: Mutex::new(None),
+        note: Mutex::new(String::new()),
         shown: Mutex::new(Vec::new()),
     });
     shared.status(|_| {});
@@ -1735,7 +1738,9 @@ fn run(
             shared.transcript.lock().unwrap().brief(b);
         }
         *shared.brief.lock().unwrap() = ready.clone();
-        let system = live::system_prompt(&config, ready.as_ref());
+        let note = setup.brief.lock().unwrap().note.clone();
+        let system = live::system_prompt(&config, ready.as_ref(), &note);
+        *shared.note.lock().unwrap() = note;
         match ClaudeAgent::start(&config, shared.clone(), session.as_deref(), &system) {
             Ok(mut agent) => {
                 if session.is_none() {
@@ -1933,7 +1938,9 @@ fn run(
         if matches!(agent, Some(Agent::Claude(_)))
             && let Some(next) = window.step(&config, &lines.log, shared.busy())
         {
-            let system = live::system_prompt(&config, shared.brief.lock().unwrap().as_ref());
+            let note = setup.brief.lock().unwrap().note.clone();
+            let system = live::system_prompt(&config, shared.brief.lock().unwrap().as_ref(), &note);
+            *shared.note.lock().unwrap() = note;
             match ClaudeAgent::start(&config, shared.clone(), None, &system) {
                 Ok(mut fresh) => {
                     let recap = live::recap(
@@ -1943,8 +1950,15 @@ fn run(
                         &shared.shown.lock().unwrap(),
                         &next,
                     );
+                    let with = match shared.brief.lock().unwrap().as_ref() {
+                        Some(b) if b.quick => "quick briefing",
+                        Some(_) => "briefing",
+                        None => "no briefing",
+                    };
                     eprintln!(
-                        "souffleur: a fresh conversation takes over ({} characters of recap)",
+                        "souffleur: a fresh conversation takes over at {:.1} s ({} characters of \
+                         recap, {with})",
+                        now() - started,
                         recap.len()
                     );
                     shared.turns.lock().unwrap().push_back(Turn::Brief);
@@ -2270,7 +2284,7 @@ fn final_highlights(
 
 /// One `claude -p` without tools on `input` (the final passes), or the local model when the
 /// meeting ran on it: its answer, at most FINAL_TIMEOUT (LOCAL_FINAL_TIMEOUT locally).
-fn ask_without_tools(config: &Config, input: String) -> Result<String> {
+pub(crate) fn ask_without_tools(config: &Config, input: String) -> Result<String> {
     if config.local_meeting() {
         return crate::local_model::ask(config, &input, 1500, LOCAL_FINAL_TIMEOUT);
     }

@@ -41,12 +41,14 @@
 	}
 
 	// "Mit wem? Worum geht's?": a meeting not in the calendar; the briefing takes it instead.
+	// It adds to the calendar meeting and wins; on "Starten" without a briefing a quick one comes
+	// first and the live agent has the note at once; with a briefing (made ahead) it is worked in.
 	let about = $state('');
-	const canPrepare = $derived(!!meeting?.can_prepare && !meeting?.brief);
+	const canPrepare = $derived(!!meeting?.can_prepare);
+	const hasBrief = $derived(!!meeting?.brief && meeting.brief.state !== 'failed');
 
 	function start() {
-		if (canPrepare && about.trim()) send({ type: 'prepare_meeting', about: about.trim() });
-		send({ type: 'start_meeting' });
+		send({ type: 'start_meeting', note: about.trim() });
 		about = '';
 	}
 
@@ -255,10 +257,14 @@
 								/>
 							{/if}
 							<button type="button" class="btn primary big" onclick={start}>{t('panel.start')}</button>
-							{#if canPrepare}
+							{#if canPrepare && !hasBrief}
 								<p class="muted or">{t('panel.idle.prepare')}</p>
 								<button type="button" class="btn" title={t('panel.prepare.title')} onclick={prepare}
 									>{t('panel.prepare')}</button
+								>
+							{:else if canPrepare && about.trim()}
+								<button type="button" class="btn note" title={t('panel.note.add.title')} onclick={prepare}
+									>{t('panel.note.add')}</button
 								>
 							{/if}
 						{/if}
@@ -528,6 +534,9 @@
 		margin-top: 16px;
 		width: min(100%, 280px);
 		text-align: center;
+	}
+	.note {
+		margin-top: 8px;
 	}
 	.about + .big {
 		margin-top: 8px;

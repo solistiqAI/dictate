@@ -1,0 +1,16 @@
+A call starts NOW. The person running Dictate typed a few words about it (the note below: quick, maybe misspelt or abbreviated, maybe only a person's name). Within seconds, give the assistant in the call the essentials. READ ONLY: only search and read.
+
+Load the tools you need with ONE ToolSearch ("select:<tool>,<tool>"), then read as the instructions below say: as few calls as possible, several in one turn where you can. Match the note loosely: typos, short forms, a person instead of the organisation.
+
+Answer in {language}, exactly one of these, nothing before or after it:
+1. The essentials:
+# <with whom, about what>
+## {glance}
+<at most 8 short "- " bullets: the facts the instructions ask for, with dates and links where the records have them>
+2. When the note fits two or more records about equally well and you cannot tell which is meant:
+{candidates}
+- <name> · <one short detail that tells them apart>
+(one line each, at most 5)
+3. Nothing found:
+-
+Never invent a fact.

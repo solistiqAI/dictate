@@ -66,7 +66,7 @@ pub(super) fn folder() -> PathBuf {
 
 /// The live agent's system prompt: the rules, the person and their sources, their own
 /// instructions, the preparation.
-pub(super) fn system_prompt(config: &Config, brief: Option<&MeetingBrief>) -> String {
+pub(super) fn system_prompt(config: &Config, brief: Option<&MeetingBrief>, note: &str) -> String {
     let (language, suggestion) =
         crate::text::pick(("German", "Vorschlag"), ("English", "Suggestion"));
     let mut prompt = LIVE_PROMPT
@@ -74,6 +74,15 @@ pub(super) fn system_prompt(config: &Config, brief: Option<&MeetingBrief>) -> St
         .replace("{highlights}", highlights_heading())
         .replace("{suggestion}", suggestion)
         .replace("{lookup}", LOOKUP);
+    let note = note.trim();
+    if !note.is_empty() {
+        prompt.push_str(
+            "\n\n=== THE PERSON'S NOTE ON THIS MEETING (it wins over everything below, above all \
+             their goal for it) ===\n",
+        );
+        prompt.push_str(note);
+        prompt.push_str("\n=== END OF THE NOTE ===\n");
+    }
     let context = crate::profile::current()
         .souffleur
         .context
@@ -98,7 +107,11 @@ pub(super) fn system_prompt(config: &Config, brief: Option<&MeetingBrief>) -> St
     }
     match brief {
         Some(brief) => {
-            prompt.push_str("\n\n=== PREPARATION OF THIS MEETING ===\n");
+            prompt.push_str(if brief.quick {
+                "\n\n=== PREPARATION OF THIS MEETING (quick, the full one follows) ===\n"
+            } else {
+                "\n\n=== PREPARATION OF THIS MEETING ===\n"
+            });
             prompt.push_str(&brief::markdown(brief));
             if !brief.live.trim().is_empty() {
                 prompt.push_str("\n\n");
@@ -220,6 +233,12 @@ pub(super) fn lookup(shared: Arc<Shared>, card: usize, question: String, at: f64
             .current_dir(agent_folder(&config))
             .env("MAX_THINKING_TOKENS", "0");
         let mut input = String::new();
+        let note = shared.note.lock().unwrap().clone();
+        if !note.trim().is_empty() {
+            input.push_str("<notiz der person, gilt vor allem anderen>\n");
+            input.push_str(note.trim());
+            input.push_str("\n</notiz>\n\n");
+        }
         if let Some(brief) = shared.brief.lock().unwrap().as_ref() {
             input.push_str("<vorbereitung>\n");
             input.push_str(&brief::markdown(brief));
@@ -281,7 +300,7 @@ mod tests {
     #[test]
     fn the_live_prompt_has_no_placeholders_left() {
         let config = Config::default();
-        let prompt = system_prompt(&config, None);
+        let prompt = system_prompt(&config, None, "");
         assert!(!prompt.contains('{'), "{prompt}");
         assert!(prompt.contains(LOOKUP));
         let brief = MeetingBrief {
@@ -294,7 +313,7 @@ mod tests {
             live: "EINWÄNDE: …".into(),
             ..MeetingBrief::default()
         };
-        let prompt = system_prompt(&config, Some(&brief));
+        let prompt = system_prompt(&config, Some(&brief), "Ziel: Termin für den Test");
         assert!(prompt.contains("Example GmbH") && prompt.contains("EINWÄNDE"));
     }
 

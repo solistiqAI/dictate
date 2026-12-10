@@ -112,6 +112,12 @@ pub struct Souffleur {
     /// what to put together from which sources. Built with the tools above into the data folder,
     /// rebuilt daily, never edited by hand. Empty = none.
     pub material_prompt: String,
+    /// A call that starts now with a few typed words ("Mit wem? Worum geht's?") and no briefing
+    /// yet: what a quick run reads to give the live agent the essentials within seconds (find the
+    /// organisation, read its record), while the full preparation goes on. Empty = none.
+    pub quick_prompt: String,
+    /// The only tools the quick run may use (`mcp__crm__search`, …): few, so it stays fast.
+    pub quick_tools: Vec<String>,
     /// After a meeting: what the agent may propose to record (a note, a task, a mail draft).
     /// Empty = no proposals.
     pub follow_up_prompt: String,
@@ -433,6 +439,12 @@ pub fn describe_from(profile: &Profile, from: &str) -> String {
     if !souffleur.material_prompt.trim().is_empty() {
         out += "souffleur material: yes\n";
     }
+    if !souffleur.quick_prompt.trim().is_empty() {
+        out += &format!(
+            "souffleur quick briefing: {}\n",
+            souffleur.quick_tools.join(", ")
+        );
+    }
     if !souffleur.follow_up_prompt.trim().is_empty() {
         let kinds: Vec<String> = souffleur
             .follow_up_tools
@@ -463,6 +475,8 @@ mod tests {
         assert!(profile.souffleur.prepare_prompt.is_empty());
         assert!(profile.souffleur.live_context_prompt.is_empty());
         assert!(profile.souffleur.material_prompt.is_empty());
+        assert!(profile.souffleur.quick_prompt.is_empty());
+        assert!(profile.souffleur.quick_tools.is_empty());
         assert!(profile.souffleur.follow_up_prompt.is_empty());
         assert!(profile.souffleur.follow_up_tools.is_empty());
         assert!(profile.talk.plugin().is_none());

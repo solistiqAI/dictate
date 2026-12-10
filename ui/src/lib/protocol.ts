@@ -138,13 +138,18 @@ export interface Meeting {
 
 /** The preparation: written by a separate agent run before or at the start of the meeting. */
 export interface MeetingBrief {
-	state: 'preparing' | 'ready' | 'failed';
+	/** choose: the person's words fit several records (`candidates`), a click picks one. */
+	state: 'preparing' | 'ready' | 'failed' | 'choose';
 	/** One line: what meeting, with whom, when ("Kennenlernen · Example GmbH · 14:00"). */
 	title: string;
 	/** While preparing: what it reads now; when failed: why. */
 	activity: string;
 	/** In the profile's order; Markdown bodies. */
 	sections: MeetingBriefSection[];
+	/** A quick briefing for a call starting now: the full one replaces it. */
+	quick?: boolean;
+	/** State choose: the records the words fit. */
+	candidates?: string[];
 }
 
 export interface MeetingBriefSection {
@@ -238,12 +243,14 @@ export type Request =
 	| { type: 'open_privacy'; what: 'accessibility' | 'microphone' }
 	| { type: 'open_folder' }
 	| { type: 'drag' }
-	| { type: 'start_meeting' }
+	/** `note`: what the person typed into "Mit wem? Worum geht's?". */
+	| { type: 'start_meeting'; note?: string }
 	| { type: 'stop_meeting' }
 	| { type: 'resume_meeting' }
 	| { type: 'ask_meeting'; text: string }
 	/** `about` ("Mit wem? Worum geht's?"): the meeting, instead of the calendar's. */
 	| { type: 'prepare_meeting'; about?: string }
+	| { type: 'choose_candidate'; name: string }
 	| { type: 'apply_proposal'; id: number }
 	| { type: 'dismiss_proposal'; id: number }
 	| { type: 'open_panel' }

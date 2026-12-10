@@ -217,7 +217,9 @@ pub fn run(settings: Settings) -> Result<()> {
         let proxy = proxy.clone();
         crate::local::serve(tx.clone(), move |start| {
             let request = if start {
-                Request::StartMeeting
+                Request::StartMeeting {
+                    note: String::new(),
+                }
             } else {
                 Request::StopMeeting
             };
@@ -302,6 +304,8 @@ pub fn run(settings: Settings) -> Result<()> {
         let mut show_panel = false;
         // Start the Souffleur (menu, page, bar); it opens the panel.
         let mut begin_meeting = false;
+        // What the person typed into "Mit wem? Worum geht's?" before "Starten".
+        let mut start_note = String::new();
         let mut resume_meeting = false;
         // The meeting changed as a whole (started, ended): both pages get it again.
         let mut meeting_dirty = false;
@@ -415,8 +419,11 @@ pub fn run(settings: Settings) -> Result<()> {
                         config.clone(),
                         brief_slot.clone(),
                         meeting_sink(&proxy),
-                        Some(upcoming.about),
-                        Some(upcoming.start),
+                        crate::brief::Request {
+                            meeting: Some(upcoming.about),
+                            planned: Some(upcoming.start),
+                            ..Default::default()
+                        },
                     );
                 }
             }
@@ -993,8 +1000,9 @@ pub fn run(settings: Settings) -> Result<()> {
                         }
                     }
                     Request::OpenFolder => platform::open(&asr::data_dir(), false),
-                    Request::StartMeeting => {
+                    Request::StartMeeting { note } => {
                         begin_meeting = true;
+                        start_note = note.trim().to_string();
                         show_panel = true;
                     }
                     Request::StopMeeting => {
@@ -1013,22 +1021,46 @@ pub fn run(settings: Settings) -> Result<()> {
                     },
                     Request::PrepareMeeting { about } => {
                         show_panel = true;
-                        if meeting.is_none()
-                            && crate::brief::can_prepare()
-                            && !brief_slot.lock().unwrap().preparing()
-                        {
-                            brief_slot.lock().unwrap().clear();
-                            proposals.clear();
-                            view.proposals.clear();
-                            let about = about.trim();
-                            crate::brief::start_prepare(
-                                config.clone(),
-                                brief_slot.clone(),
-                                meeting_sink(&proxy),
-                                (!about.is_empty()).then(|| about.to_string()),
-                                None,
-                            );
+                        let keep = brief_slot.lock().unwrap().keep(meeting::now());
+                        if meeting.is_none() && crate::brief::can_prepare() {
+                            if keep {
+                                // A briefing is there (made ahead) or on its way: the note is
+                                // worked in, no new preparation.
+                                crate::brief::add_note(
+                                    config.clone(),
+                                    brief_slot.clone(),
+                                    meeting_sink(&proxy),
+                                    &about,
+                                );
+                            } else {
+                                brief_slot.lock().unwrap().clear();
+                                proposals.clear();
+                                view.proposals.clear();
+                                crate::brief::start_prepare(
+                                    config.clone(),
+                                    brief_slot.clone(),
+                                    meeting_sink(&proxy),
+                                    crate::brief::Request {
+                                        note: about,
+                                        ..Default::default()
+                                    },
+                                );
+                            }
                         }
+                    }
+                    Request::ChooseCandidate { name } => {
+                        // The quick briefing's words fit several records: this one is meant.
+                        let note = brief_slot.lock().unwrap().note.clone();
+                        crate::brief::start_prepare(
+                            config.clone(),
+                            brief_slot.clone(),
+                            meeting_sink(&proxy),
+                            crate::brief::Request {
+                                note: format!("{note} → {}", name.trim()),
+                                quick: meeting.is_some(),
+                                ..Default::default()
+                            },
+                        );
                     }
                     Request::ApplyProposal { id } => {
                         let tools = crate::profile::current().souffleur.follow_up_tools.clone();
@@ -1185,21 +1217,35 @@ pub fn run(settings: Settings) -> Result<()> {
                 // A briefing a meeting already had belongs to that one; one made just now stays.
                 // So does one made ahead for a calendar meeting that is long past.
                 let mut slot = brief_slot.lock().unwrap();
-                if slot.given
-                    || slot.missed(meeting::now())
-                    || slot.brief.as_ref().is_some_and(|b| b.state == "failed")
-                {
+                if !slot.keep(meeting::now()) {
                     slot.clear();
                 }
             }
-            if crate::brief::can_prepare() && brief_slot.lock().unwrap().brief.is_none() {
-                crate::brief::start_prepare(
-                    config.clone(),
-                    brief_slot.clone(),
-                    meeting_sink(&proxy),
-                    None,
-                    None,
-                );
+            if crate::brief::can_prepare() {
+                if brief_slot.lock().unwrap().brief.is_none() {
+                    // Nothing prepared: with a note, a quick briefing comes first and the live
+                    // agent starts at once with the note.
+                    crate::brief::start_prepare(
+                        config.clone(),
+                        brief_slot.clone(),
+                        meeting_sink(&proxy),
+                        crate::brief::Request {
+                            quick: true,
+                            note: std::mem::take(&mut start_note),
+                            ..Default::default()
+                        },
+                    );
+                } else {
+                    // Prepared (ahead): the note is worked in, the live agent has it meanwhile.
+                    crate::brief::add_note(
+                        config.clone(),
+                        brief_slot.clone(),
+                        meeting_sink(&proxy),
+                        &std::mem::take(&mut start_note),
+                    );
+                }
+            } else if !start_note.is_empty() {
+                brief_slot.lock().unwrap().note = std::mem::take(&mut start_note);
             }
             meeting = Some(start_meeting(
                 &config,

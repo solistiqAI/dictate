@@ -48,6 +48,8 @@
 		{ "type": "open_folder" },
 		{ "type": "drag" },
 		{ "type": "start_meeting" },
+		{ "type": "start_meeting", "note": "Example, Preisfrage" },
+		{ "type": "choose_candidate", "name": "Example GmbH · Großhandel, Würzburg" },
 		{ "type": "stop_meeting" },
 		{ "type": "resume_meeting" },
 		{ "type": "ask_meeting", "text": "Wann war der letzte Call mit Nordlicht?" },

@@ -24,6 +24,13 @@ const PREPARE_PROMPT: &str = include_str!("meeting-prepare-prompt.txt");
 const FOLLOW_UP_PROMPT: &str = include_str!("meeting-follow-up-prompt.txt");
 const APPLY_PROMPT: &str = include_str!("meeting-apply-prompt.txt");
 const LIVE_CONTEXT_PROMPT: &str = include_str!("meeting-live-context-prompt.txt");
+const QUICK_PROMPT: &str = include_str!("meeting-quick-prompt.txt");
+const NOTE_PROMPT: &str = include_str!("meeting-note-prompt.txt");
+/// The quick briefing's model: the fastest; it reads a record or two and writes a few lines.
+const QUICK_MODEL: &str = "haiku";
+const QUICK_TIMEOUT: Duration = Duration::from_secs(45);
+/// What the quick run answers when the words fit several records.
+const CANDIDATES: &str = "CANDIDATES";
 /// The line between the briefing and the live context for a meeting on the local model.
 const LIVE_MARKER: &str = "=== LIVE CONTEXT ===";
 /// The live context's size: with the local model's own prompt it stays under ~9k tokens.
@@ -46,6 +53,13 @@ pub struct Slot {
     /// Made ahead for a calendar meeting starting then (unix seconds, `agenda.rs`); `None`: asked
     /// for by the person.
     pub planned: Option<f64>,
+    /// The person's note on the meeting ("Mit wem? Worum geht's?"): it wins over the calendar and
+    /// the records; the live agent has it at the top of its context.
+    pub note: String,
+    /// The note the briefing in `brief` has worked in.
+    pub noted: String,
+    /// The full preparation runs (also while a quick briefing or the candidates show).
+    pub running: bool,
 }
 
 pub type BriefSlot = Arc<Mutex<Slot>>;
@@ -56,7 +70,7 @@ impl Slot {
     }
 
     pub fn preparing(&self) -> bool {
-        self.brief.as_ref().is_some_and(|b| b.state == "preparing")
+        self.running || self.brief.as_ref().is_some_and(|b| b.state == "preparing")
     }
 
     /// A new meeting: the briefing of the one before goes.
@@ -65,12 +79,21 @@ impl Slot {
         self.given = false;
         self.generation += 1;
         self.planned = None;
+        self.note.clear();
+        self.noted.clear();
+        self.running = false;
     }
 
     /// A briefing made ahead for a meeting that began more than half an hour ago and never ran
     /// here: it is not for the meeting starting now.
     pub fn missed(&self, now: f64) -> bool {
         self.planned.is_some_and(|start| now > start + 30.0 * 60.0)
+    }
+
+    /// A briefing to keep for the meeting starting now: made just now or ahead for it, not given
+    /// to a meeting yet, not failed.
+    pub fn keep(&self, now: f64) -> bool {
+        !self.given && !self.missed(now) && self.brief.as_ref().is_some_and(|b| b.state != "failed")
     }
 }
 
@@ -90,39 +113,313 @@ pub fn can_prepare() -> bool {
         .is_empty()
 }
 
-/// Starts the preparation in its own thread: the slot and the sink get every step. `about` names
-/// the meeting instead of the calendar ("Mit wem? Worum geht's?", or a calendar meeting made
-/// ahead); `planned` is that meeting's start when it is made ahead.
-pub fn start_prepare(
-    config: Config,
-    slot: BriefSlot,
-    sink: Sink,
-    about: Option<String>,
-    planned: Option<f64>,
-) {
+/// What to prepare: `meeting` names it instead of the calendar (a calendar meeting made ahead),
+/// `note` is what the person wrote about it (it adds to the calendar and wins over it), `planned`
+/// the start of a meeting made ahead, `quick` asks for a quick briefing first (a call starting
+/// now, with a note: `quick_prompt`).
+#[derive(Clone, Debug, Default)]
+pub struct Request {
+    pub meeting: Option<String>,
+    pub note: String,
+    pub planned: Option<f64>,
+    pub quick: bool,
+}
+
+/// Whether the profile asks for a quick briefing.
+pub fn can_quick() -> bool {
+    !crate::profile::current()
+        .souffleur
+        .quick_prompt
+        .trim()
+        .is_empty()
+}
+
+/// Starts the preparation in its own threads: the slot and the sink get every step. With `quick`
+/// a quick briefing comes first (or the candidates, when the note fits several records); the full
+/// one replaces it when done. A note changed meanwhile is worked in at the end (`fold_note`).
+pub fn start_prepare(config: Config, slot: BriefSlot, sink: Sink, request: Request) {
     let generation = {
         let mut slot = slot.lock().unwrap();
+        slot.generation += 1;
         slot.brief = Some(preparing(""));
         slot.given = false;
-        slot.planned = planned;
+        slot.planned = request.planned;
+        slot.note = request.note.trim().to_string();
+        slot.noted.clear();
+        slot.running = true;
         slot.generation
     };
     sink(Update::Brief(Some(preparing(""))));
+    let started = Instant::now();
+    let note = request.note.trim().to_string();
+    if request.quick && !note.is_empty() && can_quick() {
+        let (config, slot, sink, note) = (config.clone(), slot.clone(), sink.clone(), note.clone());
+        std::thread::spawn(move || {
+            let found = quick(&config, &note);
+            let mut s = slot.lock().unwrap();
+            // Only while nothing better is there.
+            if s.generation != generation || s.ready().is_some_and(|b| !b.quick) {
+                return;
+            }
+            let brief = match found {
+                Ok(Quick::Brief(mut brief)) => {
+                    eprintln!(
+                        "souffleur: quick briefing in {:.1} s",
+                        started.elapsed().as_secs_f32()
+                    );
+                    brief.activity = running_activity(&s);
+                    s.given = false;
+                    s.noted = note;
+                    brief
+                }
+                Ok(Quick::Candidates(candidates)) => {
+                    eprintln!(
+                        "souffleur: {} candidates in {:.1} s",
+                        candidates.len(),
+                        started.elapsed().as_secs_f32()
+                    );
+                    // The full preparation would guess: it stops; a click starts both again.
+                    s.generation += 1;
+                    s.running = false;
+                    MeetingBrief {
+                        state: "choose".into(),
+                        candidates,
+                        ..MeetingBrief::default()
+                    }
+                }
+                Ok(Quick::Nothing) => return,
+                Err(e) => {
+                    eprintln!("souffleur: quick briefing: {e:#}");
+                    return;
+                }
+            };
+            s.brief = Some(brief.clone());
+            drop(s);
+            sink(Update::Brief(Some(brief)));
+        });
+    }
     std::thread::spawn(move || {
-        let publish = |brief: MeetingBrief| {
+        // While a quick briefing shows, what the full one reads goes under it.
+        let activity = |activity: &str| {
             let mut s = slot.lock().unwrap();
             if s.generation != generation {
                 return;
             }
+            let brief = match &mut s.brief {
+                Some(b) if b.state == "preparing" => preparing(activity),
+                Some(b) => {
+                    b.activity = activity.to_string();
+                    b.clone()
+                }
+                None => return,
+            };
             s.brief = Some(brief.clone());
             drop(s);
             sink(Update::Brief(Some(brief)));
         };
-        let brief = prepare(&config, about.as_deref(), &|activity| {
-            publish(preparing(activity))
-        });
-        publish(brief);
+        let mut brief = prepare(&config, request.meeting.as_deref(), &note, &activity);
+        // A note typed while it ran.
+        let later = {
+            let s = slot.lock().unwrap();
+            (s.generation == generation && s.note != note && !s.note.is_empty())
+                .then(|| s.note.clone())
+        };
+        if let Some(later) = &later
+            && brief.state == "ready"
+        {
+            activity(crate::text::pick(
+                "Arbeitet die Notiz ein",
+                "Working in the note",
+            ));
+            brief = fold_note(&config, &brief, later);
+        }
+        let mut s = slot.lock().unwrap();
+        if s.generation != generation {
+            return;
+        }
+        s.running = false;
+        if brief.state != "ready" && s.ready().is_some() {
+            // The quick briefing stays; the full one says why it did not come.
+            let mut kept = s.brief.clone().unwrap_or_default();
+            kept.activity = brief.activity;
+            s.brief = Some(kept.clone());
+            drop(s);
+            sink(Update::Brief(Some(kept)));
+            return;
+        }
+        s.noted = if brief.state == "ready" {
+            later.unwrap_or(note)
+        } else {
+            String::new()
+        };
+        s.brief = Some(brief.clone());
+        s.given = false;
+        drop(s);
+        sink(Update::Brief(Some(brief)));
     });
+}
+
+/// A note for a meeting whose briefing is there already (made ahead, or before): a short run works
+/// it in (no new preparation); one still being made takes it at its end. Nothing to work in: the
+/// note is only kept (the live agent has it anyway).
+pub fn add_note(config: Config, slot: BriefSlot, sink: Sink, note: &str) {
+    let note = note.trim().to_string();
+    let (generation, brief) = {
+        let mut s = slot.lock().unwrap();
+        if note.is_empty() || s.note == note {
+            return;
+        }
+        s.note = note.clone();
+        if s.running || s.noted == note {
+            return;
+        }
+        let Some(brief) = s.ready().cloned() else {
+            return;
+        };
+        let mut shown = brief.clone();
+        shown.activity = crate::text::pick("Arbeitet die Notiz ein", "Working in the note").into();
+        s.brief = Some(shown.clone());
+        sink(Update::Brief(Some(shown)));
+        (s.generation, brief)
+    };
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        let folded = fold_note(&config, &brief, &note);
+        eprintln!(
+            "souffleur: note worked in in {:.1} s",
+            started.elapsed().as_secs_f32()
+        );
+        let mut s = slot.lock().unwrap();
+        if s.generation != generation {
+            return;
+        }
+        let ok = folded.state == "ready";
+        let brief = if ok {
+            s.given = false;
+            s.noted = note;
+            folded
+        } else {
+            let mut kept = brief;
+            kept.activity = folded.activity;
+            kept
+        };
+        s.brief = Some(brief.clone());
+        drop(s);
+        sink(Update::Brief(Some(brief)));
+    });
+}
+
+/// "Volles Briefing: …" under a quick briefing while the full one runs.
+fn running_activity(slot: &Slot) -> String {
+    if slot.running {
+        crate::text::pick("Volles Briefing folgt", "Full briefing to follow").into()
+    } else {
+        String::new()
+    }
+}
+
+/// The briefing again with the note worked in (a tool-less run on the meeting's model); on a
+/// problem the briefing as it was, in state "failed" with the reason as its activity.
+pub fn fold_note(config: &Config, brief: &MeetingBrief, note: &str) -> MeetingBrief {
+    let prompt = NOTE_PROMPT
+        .replace("{language}", crate::text::pick("German", "English"))
+        .replace("{goal}", crate::text::pick("Dein Ziel", "Your goal"));
+    let input = format!(
+        "{prompt}\n\n=== BRIEFING ===\n{}\n\n=== NOTE ===\n{note}\n",
+        markdown(brief)
+    );
+    let failed = |why: String| MeetingBrief {
+        state: "failed".into(),
+        activity: why,
+        ..brief.clone()
+    };
+    match meeting::ask_without_tools(config, input) {
+        Ok(text) => match parse_brief(&text) {
+            Some(mut folded) => {
+                folded.live = brief.live.clone();
+                folded
+            }
+            None => failed(short(&text)),
+        },
+        Err(e) => failed(short(&format!("{e:#}"))),
+    }
+}
+
+/// What the quick run found.
+#[derive(Debug, PartialEq)]
+pub enum Quick {
+    Brief(MeetingBrief),
+    /// The note fits several records: their names, to click.
+    Candidates(Vec<String>),
+    Nothing,
+}
+
+/// The quick briefing for a call starting now: the fastest model with only `quick_tools`
+/// (`quick_prompt` says what to read), about ten seconds.
+pub fn quick(config: &Config, note: &str) -> Result<Quick> {
+    let souffleur = crate::profile::current().souffleur.clone();
+    let binary = meeting::claude_binary().context("Claude Code not found")?;
+    let mut system = QUICK_PROMPT
+        .replace("{language}", crate::text::pick("German", "English"))
+        .replace(
+            "{glance}",
+            crate::text::pick("Auf einen Blick", "At a glance"),
+        )
+        .replace("{candidates}", CANDIDATES);
+    system.push_str("\n\nWhat to read:\n");
+    system.push_str(souffleur.quick_prompt.trim());
+    system.push('\n');
+    let mut command = Command::new(&binary);
+    command
+        .args(["-p", "--output-format", "stream-json", "--verbose"])
+        .args(["--no-session-persistence"])
+        .args(["--model", QUICK_MODEL])
+        .args(["--permission-mode", "dontAsk"])
+        .args(["--append-system-prompt", &system])
+        .args(["--effort", "low"])
+        // ToolSearch keeps the other tools' schemas deferred (they cost seconds otherwise).
+        .args(["--tools", "ToolSearch"])
+        .arg("--allowedTools")
+        .arg("ToolSearch")
+        .args(&souffleur.quick_tools)
+        .current_dir(meeting::agent_folder(config));
+    let input = format!(
+        "{} {}. {} {note}",
+        crate::text::pick("Jetzt ist", "It is now"),
+        meeting::when(meeting::now()),
+        crate::text::pick(
+            "Ein Gespräch beginnt jetzt. Notiz:",
+            "A call starts now. Note:"
+        ),
+    );
+    let run = run_agent(command, &input, QUICK_TIMEOUT, &mut |_, _| {})?;
+    if run.failed {
+        bail!("{}", short(&run.text));
+    }
+    Ok(parse_quick(&run.text))
+}
+
+fn parse_quick(text: &str) -> Quick {
+    let text = text.trim();
+    if let Some(rest) = text.find(CANDIDATES).map(|i| &text[i + CANDIDATES.len()..]) {
+        let candidates: Vec<String> = rest
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("- "))
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .take(5)
+            .collect();
+        if candidates.len() > 1 {
+            return Quick::Candidates(candidates);
+        }
+    }
+    match parse_brief(text) {
+        Some(mut brief) => {
+            brief.quick = true;
+            Quick::Brief(brief)
+        }
+        None => Quick::Nothing,
+    }
 }
 
 fn preparing(activity: &str) -> MeetingBrief {
@@ -136,7 +433,12 @@ fn preparing(activity: &str) -> MeetingBrief {
 /// The preparation, blocking: `activity` hears what it reads. Never fails: a problem is a
 /// briefing in state "failed" with the reason. `meeting` names the meeting instead of the
 /// calendar (`dictate souffleur --prepare-only --meeting "…"`, to try it for any meeting).
-pub fn prepare(config: &Config, meeting: Option<&str>, activity: &dyn Fn(&str)) -> MeetingBrief {
+pub fn prepare(
+    config: &Config,
+    meeting: Option<&str>,
+    note: &str,
+    activity: &dyn Fn(&str),
+) -> MeetingBrief {
     let failed = |why: String| MeetingBrief {
         state: "failed".into(),
         activity: why,
@@ -210,6 +512,19 @@ pub fn prepare(config: &Config, meeting: Option<&str>, activity: &dyn Fn(&str)) 
             ". Prepare this meeting, not the one in the calendar: ",
         ));
         input.push_str(named);
+    }
+    let note = note.trim();
+    if !note.is_empty() {
+        input.push_str(crate::text::pick(
+            ".\n\nDie Notiz der Person zu diesem Termin. Sie ergänzt Kalender und Unterlagen und gilt vor ihnen, \
+             vor allem ihr Ziel: beginne das Briefing mit „## Dein Ziel“ daraus und richte Fragen und Einwände \
+             danach aus. Steht der Termin nicht im Kalender, bereite den vor, den die Notiz nennt:\n",
+            ".\n\nThe person's note on this meeting. It adds to the calendar and the records and wins over \
+             them, above all their goal: begin the briefing with \"## Your goal\" from it and aim the \
+             questions and objections at it. If the meeting is not in the calendar, prepare the one the \
+             note names:\n",
+        ));
+        input.push_str(note);
     }
     let started = Instant::now();
     eprintln!(
@@ -311,7 +626,7 @@ pub fn parse_brief(text: &str) -> Option<MeetingBrief> {
         title,
         activity: String::new(),
         sections,
-        live: String::new(),
+        ..MeetingBrief::default()
     })
 }
 
@@ -643,6 +958,39 @@ fn run_text(mut command: Command, input: &str, timeout: Duration) -> Result<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quick_answer_is_a_briefing_candidates_or_nothing() {
+        let brief = parse_quick("# Rückruf · Example GmbH\n## Auf einen Blick\n- Stage: lead\n");
+        match brief {
+            Quick::Brief(b) => assert!(b.quick && b.title.contains("Example")),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            parse_quick("CANDIDATES\n- Example GmbH · Würzburg\n- Example AG · Bamberg\n"),
+            Quick::Candidates(vec![
+                "Example GmbH · Würzburg".into(),
+                "Example AG · Bamberg".into()
+            ])
+        );
+        assert_eq!(parse_quick("-"), Quick::Nothing);
+    }
+
+    #[test]
+    fn the_slot_keeps_a_briefing_for_the_meeting_starting_now() {
+        let mut slot = Slot::default();
+        assert!(!slot.keep(1000.0));
+        slot.brief = Some(preparing(""));
+        assert!(slot.keep(1000.0));
+        slot.planned = Some(0.0);
+        assert!(!slot.keep(1000.0 + 30.0 * 60.0));
+        slot.planned = None;
+        slot.given = true;
+        assert!(!slot.keep(1000.0));
+        slot.note = "Ziel".into();
+        slot.clear();
+        assert!(slot.note.is_empty() && slot.brief.is_none());
+    }
 
     #[test]
     fn a_briefing_is_a_title_and_sections() {

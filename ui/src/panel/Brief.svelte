@@ -24,7 +24,8 @@
 		<button type="button" class="toggle" aria-expanded={open} onclick={() => (open = !open)}>
 			<span class="glyph"><Icon name="book" size={13} /></span>
 			{t('panel.brief')}
-			{#if brief.state === 'preparing'}<i class="spinner" aria-hidden="true"></i>{/if}
+			{#if brief.quick}<span class="quick" title={t('panel.brief.quick.title')}>{t('panel.brief.quick')}</span>{/if}
+			{#if brief.state === 'preparing' || (brief.state === 'ready' && brief.activity)}<i class="spinner" aria-hidden="true"></i>{/if}
 			{#if !open && brief.state === 'ready'}<span class="count">{brief.sections.length}</span>{/if}
 		</button>
 		{#if open && brief.state === 'ready'}
@@ -39,6 +40,15 @@
 			<p class="activity">{brief.activity ? t('panel.activity', { activity: brief.activity }) : t('panel.brief.preparing')}</p>
 		{:else if brief.state === 'failed'}
 			<p class="activity err">{t('panel.brief.failed')}{brief.activity ? `: ${brief.activity}` : ''}</p>
+		{:else if brief.state === 'choose'}
+			<p class="activity">{t('panel.brief.choose')}</p>
+			<div class="candidates">
+				{#each brief.candidates ?? [] as name (name)}
+					<button type="button" class="btn" onclick={() => send({ type: 'choose_candidate', name })}>{name}</button>
+				{/each}
+			</div>
+		{:else if brief.activity}
+			<p class="activity">{t('panel.activity', { activity: brief.activity })}</p>
 		{/if}
 		{#if brief.sections.length}
 			<div class="sections" {@attach links}>
@@ -63,6 +73,26 @@
 </section>
 
 <style>
+	.quick {
+		margin-left: 6px;
+		padding: 0 5px;
+		border-radius: 4px;
+		font-size: 10px;
+		background: var(--accent-soft, var(--surface-2, rgba(127, 127, 127, 0.15)));
+	}
+	.candidates {
+		display: flex;
+		flex-direction: column;
+		align-items: stretch;
+		gap: 4px;
+		padding: 0 10px 10px;
+	}
+	.candidates .btn {
+		text-align: left;
+		white-space: normal;
+		height: auto;
+		padding: 4px 8px;
+	}
 	.brief {
 		flex: none;
 		margin: 8px 8px 0;

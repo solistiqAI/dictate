@@ -210,6 +210,15 @@ enum Command {
         /// one the calendar has now or next; also before a replay.
         #[arg(long)]
         meeting: Option<String>,
+        /// What the person typed into "Mit wem? Worum geht's?" ("Example, Preisfrage"): a replay
+        /// then starts at once as the app does, the quick briefing first, the full one after it;
+        /// with `--prepare-only` both are printed with their times.
+        #[arg(long)]
+        note: Option<String>,
+        /// With `--prepare-only`: the note comes after the briefing (as for one made ahead): the
+        /// briefing without it, then the short run that works it in, both timed.
+        #[arg(long, requires = "note")]
+        note_after: bool,
         /// After the replay, apply every proposal as "Übernehmen" would (writes for real: only
         /// with a test account).
         #[arg(long, conflicts_with = "prepare_only")]
@@ -386,12 +395,27 @@ fn main() -> Result<()> {
             model,
             prepare_only,
             meeting,
+            note,
+            note_after,
             apply,
             ask,
         }) => match (command, file) {
             (Some(command), _) => saved_meetings(command),
-            (None, _) if prepare_only => souffleur_prepare(model, meeting.as_deref()).map(|_| ()),
-            (None, Some(file)) => souffleur(&file, model, meeting.as_deref(), apply, &ask),
+            (None, _) if prepare_only => {
+                if note_after {
+                    souffleur_note_after(model, meeting.as_deref(), note.as_deref())
+                } else {
+                    souffleur_prepare(model, meeting.as_deref(), note.as_deref()).map(|_| ())
+                }
+            }
+            (None, Some(file)) => souffleur(
+                &file,
+                model,
+                meeting.as_deref(),
+                note.as_deref(),
+                apply,
+                &ask,
+            ),
             (None, None) => {
                 bail!("dictate souffleur <recording.wav> | list | show [latest|N] (see --help)")
             }
@@ -649,6 +673,7 @@ fn usage_report(days: Option<i64>, post: bool) -> Result<()> {
 fn souffleur_prepare(
     model: Option<String>,
     meeting: Option<&str>,
+    note: Option<&str>,
 ) -> Result<Option<protocol::MeetingBrief>> {
     if !brief::can_prepare() {
         eprintln!("the profile has no prepare_prompt: no briefing");
@@ -659,7 +684,17 @@ fn souffleur_prepare(
         config.prepare_model = model;
     }
     let started = Instant::now();
-    let made = brief::prepare(&config, meeting, &|activity| {
+    let note = note.unwrap_or_default();
+    if !note.is_empty() && brief::can_quick() {
+        let quick = brief::quick(&config, note);
+        println!("[{:5.1}s] quick briefing:", started.elapsed().as_secs_f32());
+        match quick {
+            Ok(brief::Quick::Brief(b)) => println!("{}\n", brief::markdown(&b)),
+            Ok(other) => println!("{other:?}\n"),
+            Err(e) => println!("{e:#}\n"),
+        }
+    }
+    let made = brief::prepare(&config, meeting, note, &|activity| {
         println!(
             "[{:5.1}s]    (preparing {activity})",
             started.elapsed().as_secs_f32()
@@ -685,11 +720,35 @@ fn souffleur_prepare(
     Ok(Some(made))
 }
 
+/// `dictate souffleur --prepare-only --note "…" --note-after`: a briefing, then the note worked in.
+fn souffleur_note_after(
+    model: Option<String>,
+    meeting: Option<&str>,
+    note: Option<&str>,
+) -> Result<()> {
+    let Some(made) = souffleur_prepare(model, meeting, None)? else {
+        return Ok(());
+    };
+    anyhow::ensure!(made.state == "ready", "no briefing to work the note into");
+    let config = config::Config::load(&config::Config::path()).unwrap_or_default();
+    let started = Instant::now();
+    let folded = brief::fold_note(&config, &made, note.unwrap_or_default());
+    println!(
+        "[{:5.1}s] note worked in ({}): {}\n{}\n",
+        started.elapsed().as_secs_f32(),
+        config.claude_model(),
+        folded.state,
+        brief::markdown(&folded)
+    );
+    Ok(())
+}
+
 /// `dictate souffleur <wav>`: see the subcommand.
 fn souffleur(
     file: &std::path::Path,
     model: Option<String>,
     meeting: Option<&str>,
+    note: Option<&str>,
     apply: bool,
     ask: &[String],
 ) -> Result<()> {
@@ -703,7 +762,10 @@ fn souffleur(
         questions.push((at, question));
     }
     let slot: brief::BriefSlot = Default::default();
-    if let Some(made) = souffleur_prepare(None, meeting)? {
+    let note = note.map(str::trim).filter(|n| !n.is_empty());
+    if note.is_none()
+        && let Some(made) = souffleur_prepare(None, meeting, None)?
+    {
         slot.lock().unwrap().brief = Some(made);
     }
     let mut config = config::Config::load(&config::Config::path()).unwrap_or_default();
@@ -741,6 +803,19 @@ fn souffleur(
                 }
                 if !s.problem.is_empty() {
                     println!("[{t:5.1}s]    problem: {}", s.problem);
+                }
+            }
+            meeting::Update::Brief(Some(b)) if b.state != "preparing" || b.activity.is_empty() => {
+                println!(
+                    "[{t:5.1}s] briefing: {}{} {}",
+                    b.state,
+                    if b.quick { " (quick)" } else { "" },
+                    b.activity
+                );
+                if b.state == "ready" {
+                    println!("{}\n", brief::markdown(&b));
+                } else if !b.candidates.is_empty() {
+                    println!("- {}\n", b.candidates.join("\n- "));
                 }
             }
             meeting::Update::Proposals(list) => {
@@ -791,6 +866,20 @@ fn souffleur(
         }
     });
     meeting::set_write_summary(config.meeting_summary);
+    if let Some(note) = note {
+        // As the app's "Starten" with a note: the meeting starts at once, the briefing comes.
+        brief::start_prepare(
+            config.clone(),
+            slot.clone(),
+            sink.clone(),
+            brief::Request {
+                meeting: meeting.map(str::to_string),
+                note: note.to_string(),
+                quick: true,
+                ..Default::default()
+            },
+        );
+    }
     let handle = meeting::start(
         meeting::Setup {
             config,
