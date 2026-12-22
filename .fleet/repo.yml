@@ -1,0 +1,4 @@
+# Other repositories' team jobs may read this repository (`reads:` in their job file); see agent-fleet
+# docs/guide/team-agents.md, "Shared with other repositories' jobs". Reading only: writing stays with this
+# repository's own jobs.
+shared: true
